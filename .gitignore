@@ -1,0 +1,13 @@
+# .NET local & build artifacts
+.dotnet/
+tools/
+**/bin/
+**/obj/
+*.user
+*.suo
+.vs/
+interop/
+
+# Planning & local workspace rules
+docs/planning/
+GEMINI.md

@@ -1,0 +1,417 @@
+namespace FM27DynamicPotential;
+
+internal struct PlayerSnapshot
+{
+    public int DbIndex;
+    public int UniqueId;
+    public string Name;
+    public int Age;
+    public bool IsRetired;
+    public bool IsGoalkeeper;
+    public bool IsActiveLeague;
+    public bool IsOnActiveLoan;
+    public int CA;
+    public int PA;
+    public int SeasonMinutes;
+    public float AverageRating;
+    public int InternationalApps;
+    public float InternationalRating;
+    public int Determination;
+    public int Ambition;
+    public int Professionalism;
+    public int InjuryProneness;
+    public bool IsCurrentlyInjured;
+    public int DaysMissedThisSeason;
+    public int TrainingFacilityRating;
+    public int YouthFacilityRating;
+}
+
+internal readonly struct EvaluationDecision
+{
+    public readonly int OldPA;
+    public readonly int NewPA;
+    public readonly int Delta => NewPA - OldPA;
+    public readonly float EffectiveFacilityRating;
+    public readonly string Reason;
+
+    public EvaluationDecision(int oldPa, int newPa, float effFacility, string reason)
+    {
+        OldPA = oldPa;
+        NewPA = newPa;
+        EffectiveFacilityRating = effFacility;
+        Reason = reason;
+    }
+}
+
+internal static class DynamicPotentialEvaluator
+{
+    public static EvaluationDecision Evaluate(
+        in PlayerSnapshot p,
+        PlayerHistoryEntry history,
+        ModConfig cfg,
+        Random rng)
+    {
+        if (p.IsRetired || p.CA <= 0 || p.PA <= 0)
+            return new EvaluationDecision(p.PA, p.PA, 10.0f, "Skip");
+
+        int maxGrowthAge = p.IsGoalkeeper ? 29 : 27;
+        float effFacility = ComputeEffectiveFacilityRating(in p);
+        GetFacilityMultipliers(effFacility, cfg, out float facGrowthMult, out float facDecayMult);
+
+        // Ligas não selecionadas (e sem empréstimo ativo): 0% nerf sempre; sem buff por defeito.
+        if (!p.IsActiveLeague && !p.IsOnActiveLoan)
+        {
+            if (!cfg.AllowMinimalUnloadedInternationalBuff.Value ||
+                p.IsCurrentlyInjured ||
+                p.Age < 16 ||
+                p.Age > maxGrowthAge ||
+                p.InternationalApps < 4 ||
+                p.InternationalRating < 7.35f)
+            {
+                return new EvaluationDecision(p.PA, p.PA, effFacility, "");
+            }
+
+            int intlGain = EvaluateUnloadedInternationalMicroBuff(in p, cfg, rng, out string intlReason);
+            if (intlGain <= 0)
+                return new EvaluationDecision(p.PA, p.PA, effFacility, "");
+
+            int minAllowedIntl = cfg.AllowDecayBelowCA.Value ? 1 : p.CA;
+            return new EvaluationDecision(p.PA, Math.Clamp(p.PA + intlGain, minAllowedIntl, 200), effFacility, intlReason);
+        }
+
+        int deltaMinutes = Math.Max(0, p.SeasonMinutes - history.LastSeasonMinutes);
+        history.LastSeasonMinutes = p.SeasonMinutes;
+        history.SixMonthMinutesAccumulator += deltaMinutes;
+        history.CyclesSinceInactivityCheck++;
+
+        int cyclesPer6Months = Math.Max(1, (int)Math.Round(180.0 / Math.Max(1, cfg.EvaluationPeriodDays.Value)));
+        bool isSemiAnnualCheck = history.CyclesSinceInactivityCheck >= cyclesPer6Months;
+
+        int paChange = 0;
+        string reason = "";
+        bool immuneToDecay = p.IsGoalkeeper && cfg.GoalkeepersImmuneToDecay.Value;
+
+        // =====================================================================
+        // 1. LESÕES GRAVES (Suaves e Probabilísticas, apenas não-GR imunes)
+        // =====================================================================
+        if (!immuneToDecay)
+        {
+            int injuryPenalty = EvaluateInjuryDecay(in p, history, facDecayMult, effFacility, cfg, rng, out string injuryReason);
+            if (injuryPenalty < 0)
+            {
+                paChange += injuryPenalty;
+                reason = injuryReason;
+            }
+        }
+
+        // =====================================================================
+        // 2. SUBIDA DE PA (Dois Caminhos + Escala de Minutos + Instalações)
+        // =====================================================================
+        if (paChange == 0 && p.Age >= 16 && p.Age <= maxGrowthAge && !p.IsCurrentlyInjured)
+        {
+            int growth = EvaluateGrowth(in p, deltaMinutes, maxGrowthAge, facGrowthMult, effFacility, cfg, rng, out string growthReason);
+            if (growth > 0)
+            {
+                paChange += growth;
+                reason = growthReason;
+            }
+        }
+
+        // =====================================================================
+        // 3. AVALIAÇÃO SEMESTRAL DE INATIVIDADE / FLOP (~180 dias)
+        // =====================================================================
+        if (isSemiAnnualCheck)
+        {
+            if (!immuneToDecay &&
+                paChange == 0 &&
+                p.Age >= cfg.MinAgeForInactivityDecay.Value &&
+                p.Age <= cfg.MaxAgeForInactivityDecay.Value &&
+                !p.IsCurrentlyInjured &&
+                p.DaysMissedThisSeason < 45 &&
+                p.PA > p.CA)
+            {
+                // Proteção absoluta de bons suplentes / rotação
+                if (p.AverageRating < cfg.ProtectedSubMinRating.Value)
+                {
+                    if (history.SixMonthMinutesAccumulator < cfg.MinMinutesPer6Months.Value)
+                    {
+                        int det = GetOrDefault(p.Determination, 11);
+                        int prof = GetOrDefault(p.Professionalism, 11);
+                        double baseProb = (det + prof >= 30) ? 0.45 : 0.70;
+                        double prob = Math.Clamp(baseProb * facDecayMult, 0.15, 0.90);
+
+                        if (rng.NextDouble() <= prob)
+                        {
+                            int rawDecay = rng.Next(1, 4); // -1 a -3
+                            float scale = Math.Clamp(facDecayMult, 0.70f, 1.25f);
+                            int finalDecay = Math.Clamp(Math.Max(1, (int)Math.Round(rawDecay * scale)), 1, cfg.MaxPADecayPerCycle.Value);
+                            paChange -= finalDecay;
+                            reason = $"Inactivity6M({history.SixMonthMinutesAccumulator}m<{cfg.MinMinutesPer6Months.Value}m,Fac={effFacility:F0})";
+                        }
+                    }
+                    else if (cfg.EnableFlopDecay.Value &&
+                             history.SixMonthMinutesAccumulator >= 500 &&
+                             p.AverageRating > 0.1f &&
+                             p.AverageRating < cfg.FlopMaxRating.Value)
+                    {
+                        double prob = Math.Clamp(0.50 * facDecayMult, 0.15, 0.85);
+                        if (rng.NextDouble() <= prob)
+                        {
+                            int rawDecay = rng.Next(1, 3); // -1 a -2
+                            float scale = Math.Clamp(facDecayMult, 0.70f, 1.25f);
+                            int finalDecay = Math.Clamp(Math.Max(1, (int)Math.Round(rawDecay * scale)), 1, cfg.MaxPADecayPerCycle.Value);
+                            paChange -= finalDecay;
+                            reason = $"Flop6M(rtg={p.AverageRating:F2},min={history.SixMonthMinutesAccumulator},Fac={effFacility:F0})";
+                        }
+                    }
+                }
+            }
+
+            history.SixMonthMinutesAccumulator = 0;
+            history.CyclesSinceInactivityCheck = 0;
+        }
+
+        if (paChange == 0)
+            return new EvaluationDecision(p.PA, p.PA, effFacility, "");
+
+        int minAllowedPa = cfg.AllowDecayBelowCA.Value ? 1 : p.CA;
+        int clampedPa = Math.Clamp(p.PA + paChange, minAllowedPa, 200);
+        return new EvaluationDecision(p.PA, clampedPa, effFacility, reason);
+    }
+
+    private static float ComputeEffectiveFacilityRating(in PlayerSnapshot p)
+    {
+        bool hasTrain = p.TrainingFacilityRating is >= 1 and <= 20;
+        bool hasYouth = p.YouthFacilityRating is >= 1 and <= 20;
+
+        if (p.Age <= 19)
+        {
+            if (hasTrain && hasYouth)
+                return (p.TrainingFacilityRating + p.YouthFacilityRating) * 0.5f;
+            if (hasTrain) return p.TrainingFacilityRating;
+            if (hasYouth) return p.YouthFacilityRating;
+            return 10.0f;
+        }
+
+        return hasTrain ? p.TrainingFacilityRating : 10.0f;
+    }
+
+    private static void GetFacilityMultipliers(
+        float effectiveFacilityRating,
+        ModConfig cfg,
+        out float growthMult,
+        out float decayMult)
+    {
+        if (!cfg.EnableFacilitiesModifier.Value)
+        {
+            growthMult = 1.0f;
+            decayMult = 1.0f;
+            return;
+        }
+
+        float growthOffset = (effectiveFacilityRating - 10.0f) * 0.02f * cfg.FacilitiesGrowthImpact.Value;
+        growthMult = Math.Clamp(1.0f + growthOffset, 0.78f, 1.25f);
+
+        float decayOffset = effectiveFacilityRating >= 10.0f
+            ? -(effectiveFacilityRating - 10.0f) * 0.038f * cfg.FacilitiesDecayProtection.Value
+            : (10.0f - effectiveFacilityRating) * 0.025f * cfg.FacilitiesDecayProtection.Value;
+        decayMult = Math.Clamp(1.0f + decayOffset, 0.58f, 1.28f);
+    }
+
+    private static float ComputeMinutesFactor(int seasonMinutes, int minRequired)
+    {
+        if (seasonMinutes < minRequired) return 0.0f;
+        if (seasonMinutes < 600) return 0.40f;
+        if (seasonMinutes < 1200) return 0.75f;
+        if (seasonMinutes < 2000) return 1.00f;
+        return 1.15f;
+    }
+
+    private static int EvaluateGrowth(
+        in PlayerSnapshot p,
+        int deltaMinutes,
+        int maxGrowthAge,
+        float facGrowthMult,
+        float effFacility,
+        ModConfig cfg,
+        Random rng,
+        out string reason)
+    {
+        reason = "";
+
+        float minutesFactor = ComputeMinutesFactor(p.SeasonMinutes, cfg.MinSeasonMinutesForGrowth.Value);
+        if (minutesFactor <= 0f ||
+            deltaMinutes < cfg.MinCycleDeltaMinutesForGrowth.Value ||
+            p.AverageRating <= 0.1f)
+        {
+            return 0;
+        }
+
+        int gap = p.PA - p.CA;
+        bool nearCeiling = gap <= cfg.NearCeilingMaxGap.Value || p.CA >= (int)(p.PA * 0.85f);
+
+        // Caminho 1 (Proximidade do Teto) vs Caminho 2 (Rendimento Excecional / Yamal / Empréstimo)
+        bool qualifiesPath1 = nearCeiling && p.AverageRating >= cfg.MinRatingNearCeiling.Value;
+        float breakoutThreshold = p.Age <= 17
+            ? cfg.MinRatingProdigyU17.Value
+            : (p.Age <= 25 ? cfg.MinRatingBreakoutU25.Value : cfg.MinRatingBreakout26To27.Value);
+        bool qualifiesPath2 = p.Age <= maxGrowthAge && p.AverageRating >= breakoutThreshold;
+
+        if (!qualifiesPath1 && !qualifiesPath2)
+            return 0;
+
+        // Soft Cap para PA muito alto
+        if (p.PA >= 170 && p.AverageRating < 7.38f)
+            return 0;
+        if (p.PA >= 182 && p.AverageRating < 7.45f)
+            return 0;
+
+        // Plasticidade base por faixa etária (ciclo bimestral de 60 dias)
+        float baseMin, baseMax;
+        if (p.Age <= 21)
+        {
+            baseMin = 1.5f;
+            baseMax = qualifiesPath1 && qualifiesPath2 ? 5.5f : 4.5f;
+        }
+        else if (p.Age <= 25)
+        {
+            baseMin = 1.0f;
+            baseMax = qualifiesPath1 && qualifiesPath2 ? 4.0f : 3.2f;
+        }
+        else // 26-27 (ou 26-29 GR)
+        {
+            baseMin = 0.8f;
+            baseMax = 2.2f;
+        }
+
+        float ratingExcess = Math.Max(0f, p.AverageRating - (qualifiesPath1 ? cfg.MinRatingNearCeiling.Value : breakoutThreshold));
+        float ratingFactor = 1.0f + Math.Min(0.65f, ratingExcess * 1.4f);
+
+        int det = GetOrDefault(p.Determination, 11);
+        int prof = GetOrDefault(p.Professionalism, 11);
+        int amb = GetOrDefault(p.Ambition, 11);
+        float personalityAvg = (det + prof + amb) / 3.0f;
+        float personalityMult = Math.Clamp(0.50f + (personalityAvg - 6.0f) * 0.065f, 0.35f, 1.45f);
+
+        float softCapMult = p.PA switch
+        {
+            < 110 => 1.15f,
+            < 145 => 0.85f,
+            < 165 => 0.55f,
+            < 178 => 0.32f,
+            _ => 0.18f
+        };
+
+        float facProbMult = Math.Clamp(1.0f + (facGrowthMult - 1.0f) * 0.6f, 0.85f, 1.15f);
+        double triggerChance = Math.Clamp(
+            0.55 * personalityMult * softCapMult * ratingFactor * Math.Min(1.0f, minutesFactor + 0.15f) * facProbMult,
+            0.08,
+            0.88);
+
+        if (rng.NextDouble() > triggerChance)
+            return 0;
+
+        double rawRoll = baseMin + rng.NextDouble() * (baseMax - baseMin);
+        int gain = (int)Math.Round(rawRoll * personalityMult * softCapMult * ratingFactor * minutesFactor * facGrowthMult);
+        gain = Math.Clamp(Math.Max(1, gain), 1, cfg.MaxPAIncreasePerCycle.Value);
+
+        string pathTag = qualifiesPath1 && !qualifiesPath2
+            ? "NearCeiling"
+            : (p.Age <= 17 ? "ProdigyU17" : "Breakout");
+        string facTag = cfg.EnableFacilitiesModifier.Value ? $",Fac={effFacility:F0}" : "";
+        reason = $"{pathTag}(rtg={p.AverageRating:F2},min={p.SeasonMinutes},+{deltaMinutes}m{facTag})";
+        return gain;
+    }
+
+    private static int EvaluateUnloadedInternationalMicroBuff(
+        in PlayerSnapshot p,
+        ModConfig cfg,
+        Random rng,
+        out string reason)
+    {
+        reason = "";
+        int det = GetOrDefault(p.Determination, 11);
+        int prof = GetOrDefault(p.Professionalism, 11);
+        int amb = GetOrDefault(p.Ambition, 11);
+        float personalityMult = Math.Clamp(0.50f + ((det + prof + amb) / 3.0f - 6.0f) * 0.065f, 0.35f, 1.45f);
+        float softCapMult = p.PA < 145 ? 0.85f : (p.PA < 165 ? 0.55f : 0.30f);
+
+        double prob = Math.Clamp(0.28 * personalityMult * softCapMult, 0.05, 0.45);
+        if (rng.NextDouble() > prob)
+            return 0;
+
+        int gain = Math.Clamp(rng.Next(1, 3), 1, cfg.MaxPAIncreasePerCycle.Value);
+        reason = $"UnloadedIntl(apps={p.InternationalApps},rtg={p.InternationalRating:F2})";
+        return gain;
+    }
+
+    private static int EvaluateInjuryDecay(
+        in PlayerSnapshot p,
+        PlayerHistoryEntry history,
+        float facDecayMult,
+        float effFacility,
+        ModConfig cfg,
+        Random rng,
+        out string reason)
+    {
+        reason = "";
+        if (p.PA <= p.CA)
+            return 0;
+
+        // Sub-18 protegidos contra lesões < 180 dias
+        if (p.Age < 18)
+        {
+            if (p.DaysMissedThisSeason >= cfg.CatastrophicInjuryDays.Value && history.PenalizedInjuryTierThisSeason < 2)
+            {
+                history.PenalizedInjuryTierThisSeason = 2;
+                double probU18 = Math.Clamp(0.40 * facDecayMult, 0.15, 0.65);
+                if (rng.NextDouble() > probU18)
+                    return 0;
+
+                int rawU18 = rng.Next(1, 3); // -1 a -2
+                int finalU18 = Math.Clamp(Math.Max(1, (int)Math.Round(rawU18 * facDecayMult)), 1, cfg.MaxPADecayPerCycle.Value);
+                reason = $"CatastrophicInjuryU18({p.DaysMissedThisSeason}d,Fac={effFacility:F0})";
+                return -finalU18;
+            }
+            return 0;
+        }
+
+        int rawPenalty = 0;
+        double triggerProb = 0.0;
+        string tierTag = "";
+
+        if (p.DaysMissedThisSeason >= cfg.CatastrophicInjuryDays.Value && history.PenalizedInjuryTierThisSeason < 2)
+        {
+            history.PenalizedInjuryTierThisSeason = 2;
+            triggerProb = Math.Clamp(0.70 * facDecayMult, 0.25, 0.90);
+            rawPenalty = rng.Next(2, 6); // -2 a -5
+            tierTag = $"CatastrophicInjury({p.DaysMissedThisSeason}d,Fac={effFacility:F0})";
+        }
+        else if (p.DaysMissedThisSeason >= cfg.SevereInjuryDays.Value && history.PenalizedInjuryTierThisSeason < 1)
+        {
+            history.PenalizedInjuryTierThisSeason = 1;
+            triggerProb = Math.Clamp(0.45 * facDecayMult, 0.15, 0.70);
+            rawPenalty = rng.Next(1, 4); // -1 a -3
+            tierTag = $"SevereInjury({p.DaysMissedThisSeason}d,Fac={effFacility:F0})";
+        }
+
+        if (rawPenalty <= 0 || rng.NextDouble() > triggerProb)
+            return 0;
+
+        int det = GetOrDefault(p.Determination, 11);
+        int proneness = GetOrDefault(p.InjuryProneness, 10);
+        float resilienceMult = 1.0f;
+        if (det >= 15) resilienceMult -= 0.25f;
+        if (proneness <= 7) resilienceMult -= 0.20f;
+        if (p.Age < 22) resilienceMult -= 0.20f;
+        if (p.Age >= 25) resilienceMult += 0.15f;
+        resilienceMult = Math.Max(0.35f, resilienceMult) * facDecayMult;
+
+        int finalPenalty = Math.Clamp(Math.Max(1, (int)Math.Round(rawPenalty * resilienceMult)), 1, cfg.MaxPADecayPerCycle.Value);
+        reason = tierTag;
+        return -finalPenalty;
+    }
+
+    private static int GetOrDefault(int attrValue, int fallback) =>
+        attrValue is >= 1 and <= 20 ? attrValue : fallback;
+}

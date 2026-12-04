@@ -1,0 +1,120 @@
+using BepInEx.Configuration;
+
+namespace FM27DynamicPotential;
+
+internal sealed class ModConfig
+{
+    // General
+    public ConfigEntry<bool> EnableMod { get; }
+    public ConfigEntry<bool> EnableDebugLog { get; }
+    public ConfigEntry<bool> WriteAuditCsv { get; }
+    public ConfigEntry<bool> DumpDiscoveryOnBoot { get; }
+    public ConfigEntry<int> MaxConsolePlayerLogsPerCycle { get; }
+
+    // Evaluation Cycle
+    public ConfigEntry<int> EvaluationPeriodDays { get; }
+    public ConfigEntry<bool> ForceEvaluateOnNextDay { get; }
+
+    // Growth (Subida de PA)
+    public ConfigEntry<int> NearCeilingMaxGap { get; }
+    public ConfigEntry<float> MinRatingNearCeiling { get; }
+    public ConfigEntry<float> MinRatingProdigyU17 { get; }
+    public ConfigEntry<float> MinRatingBreakoutU25 { get; }
+    public ConfigEntry<float> MinRatingBreakout26To27 { get; }
+    public ConfigEntry<int> MinSeasonMinutesForGrowth { get; }
+    public ConfigEntry<int> MinCycleDeltaMinutesForGrowth { get; }
+    public ConfigEntry<int> MaxPAIncreasePerCycle { get; }
+
+    // Decay (Descida de PA)
+    public ConfigEntry<int> MinAgeForInactivityDecay { get; }
+    public ConfigEntry<int> MaxAgeForInactivityDecay { get; }
+    public ConfigEntry<int> MinMinutesPer6Months { get; }
+    public ConfigEntry<float> ProtectedSubMinRating { get; }
+    public ConfigEntry<bool> EnableFlopDecay { get; }
+    public ConfigEntry<float> FlopMaxRating { get; }
+    public ConfigEntry<int> SevereInjuryDays { get; }
+    public ConfigEntry<int> CatastrophicInjuryDays { get; }
+    public ConfigEntry<int> MaxPADecayPerCycle { get; }
+
+    // Protections & Leagues
+    public ConfigEntry<bool> GoalkeepersImmuneToDecay { get; }
+    public ConfigEntry<bool> AllowMinimalUnloadedInternationalBuff { get; }
+
+    // Club Facilities
+    public ConfigEntry<bool> EnableFacilitiesModifier { get; }
+    public ConfigEntry<float> FacilitiesGrowthImpact { get; }
+    public ConfigEntry<float> FacilitiesDecayProtection { get; }
+
+    // Safety
+    public ConfigEntry<bool> AllowDecayBelowCA { get; }
+
+    public ModConfig(ConfigFile cfg)
+    {
+        EnableMod = cfg.Bind("General", "EnableMod", true,
+            "Enables or disables the FM27 Dynamic Potential mod.");
+        EnableDebugLog = cfg.Bind("General", "EnableDebugLog", true,
+            "Logs detailed diagnostics and evaluation summaries to LogOutput.log.");
+        WriteAuditCsv = cfg.Bind("General", "WriteAuditCsv", true,
+            "Writes 100% of PA changes to BepInEx/FM27DynamicPotential_Audit.csv.");
+        DumpDiscoveryOnBoot = cfg.Bind("General", "DumpDiscoveryOnBoot", false,
+            "Exports the PropertyID list to BepInEx/FM27DynamicPotential_Discovery.txt on startup.");
+        MaxConsolePlayerLogsPerCycle = cfg.Bind("General", "MaxConsolePlayerLogsPerCycle", 25,
+            "Maximum number of individual [DynamicPotential:PA] lines logged to LogOutput.log per cycle (the CSV always records 100%).");
+
+        EvaluationPeriodDays = cfg.Bind("Evaluation", "EvaluationPeriodDays", 60,
+            "In-game days between PA evaluation cycles (default: 60 = bi-monthly).");
+        ForceEvaluateOnNextDay = cfg.Bind("Evaluation", "ForceEvaluateOnNextDay", false,
+            "If true, forces a full evaluation on the next day advance (useful for testing) and automatically resets to false.");
+
+        NearCeilingMaxGap = cfg.Bind("Growth", "NearCeilingMaxGap", 15,
+            "Maximum (PA - CA) gap to consider a player near their current potential ceiling.");
+        MinRatingNearCeiling = cfg.Bind("Growth", "MinRatingNearCeiling", 7.10f,
+            "Minimum average rating for PA growth when the player is near their ceiling (Path 1 / Late Bloomers).");
+        MinRatingProdigyU17 = cfg.Bind("Growth", "MinRatingProdigyU17", 7.20f,
+            "Minimum average rating for 16-17 year old prodigies to gain PA even far from their ceiling.");
+        MinRatingBreakoutU25 = cfg.Bind("Growth", "MinRatingBreakoutU25", 7.30f,
+            "Minimum average rating for 18-25 year old players (including loans) to gain PA even far from their ceiling.");
+        MinRatingBreakout26To27 = cfg.Bind("Growth", "MinRatingBreakout26To27", 7.45f,
+            "Minimum average rating for 26-27 year old outfield players (or 26-29 GKs) to gain PA when not near ceiling.");
+        MinSeasonMinutesForGrowth = cfg.Bind("Growth", "MinSeasonMinutesForGrowth", 300,
+            "Minimum accumulated season minutes (~3-4 matches) required for PA growth eligibility.");
+        MinCycleDeltaMinutesForGrowth = cfg.Bind("Growth", "MinCycleDeltaMinutesForGrowth", 120,
+            "Minimum minutes played since the previous evaluation cycle to avoid rewarding stale matches repeatedly.");
+        MaxPAIncreasePerCycle = cfg.Bind("Growth", "MaxPAIncreasePerCycle", 8,
+            "Maximum PA increase allowed in a single evaluation cycle.");
+
+        MinAgeForInactivityDecay = cfg.Bind("Decay", "MinAgeForInactivityDecay", 20,
+            "Minimum age to penalize lack of competitive minutes or flop form (U19 players are protected).");
+        MaxAgeForInactivityDecay = cfg.Bind("Decay", "MaxAgeForInactivityDecay", 25,
+            "Maximum age to penalize lack of competitive minutes or flop form.");
+        MinMinutesPer6Months = cfg.Bind("Decay", "MinMinutesPer6Months", 200,
+            "Minimum minutes over 6 months to avoid PA decay from extreme inactivity.");
+        ProtectedSubMinRating = cfg.Bind("Decay", "ProtectedSubMinRating", 6.75f,
+            "Minimum average rating that fully protects good substitutes/rotation players from inactivity decay.");
+        EnableFlopDecay = cfg.Bind("Decay", "EnableFlopDecay", true,
+            "Enables mild probabilistic decay for 20-25 year old players with heavy minutes (>=500m) and disastrous form.");
+        FlopMaxRating = cfg.Bind("Decay", "FlopMaxRating", 6.40f,
+            "Average rating below which a player with >=500 half-year minutes may suffer mild flop decay.");
+        SevereInjuryDays = cfg.Bind("Decay", "SevereInjuryDays", 120,
+            "Season days lost to trigger severe injury decay check (probabilistic, once per season).");
+        CatastrophicInjuryDays = cfg.Bind("Decay", "CatastrophicInjuryDays", 180,
+            "Season days lost to trigger catastrophic injury decay check (probabilistic, once per season).");
+        MaxPADecayPerCycle = cfg.Bind("Decay", "MaxPADecayPerCycle", 5,
+            "Maximum PA decay allowed in a single evaluation cycle.");
+
+        GoalkeepersImmuneToDecay = cfg.Bind("Protections", "GoalkeepersImmuneToDecay", true,
+            "If true, goalkeepers are 100% immune to all PA decay (inactivity, flop, and injuries).");
+        AllowMinimalUnloadedInternationalBuff = cfg.Bind("Protections", "AllowMinimalUnloadedInternationalBuff", false,
+            "If true, players in unloaded leagues with >=4 international caps and >=7.35 rating may receive a micro-buff (+1..+2).");
+
+        EnableFacilitiesModifier = cfg.Bind("Facilities", "EnableFacilitiesModifier", true,
+            "Correlates PA growth and decay protection with the club's TrainingFacilityRating and YouthFacilityRating.");
+        FacilitiesGrowthImpact = cfg.Bind("Facilities", "FacilitiesGrowthImpact", 1.0f,
+            "Weight of club facilities on PA growth (1.0 = default: 0.78x..1.25x).");
+        FacilitiesDecayProtection = cfg.Bind("Facilities", "FacilitiesDecayProtection", 1.0f,
+            "Weight of club facilities protection against PA decay (1.0 = default: up to -42% risk/loss at level 20 clubs).");
+
+        AllowDecayBelowCA = cfg.Bind("Safety", "AllowDecayBelowCA", false,
+            "Never allow PA < CA when false (strongly recommended to prevent artificial regression in FM's engine).");
+    }
+}

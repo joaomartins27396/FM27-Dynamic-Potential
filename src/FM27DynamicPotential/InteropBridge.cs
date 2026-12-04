@@ -1,0 +1,1308 @@
+using System.Diagnostics;
+using System.Globalization;
+using System.Text;
+using System.Text.RegularExpressions;
+using FM.GamePlugin;
+using FM.UI;
+using Il2CppInterop.Runtime;
+using SI.Bindable;
+using SI.Bindable.Reference.Core;
+using SI.Core;
+
+namespace FM27DynamicPotential;
+
+internal static class KnownProperties
+{
+    // GameReference
+    public static readonly PropertyID GameName = new(825309216);
+    public static readonly PropertyID DateCreated = new(825309472);
+    public static readonly PropertyID CurrentGameDate = new(1380084529);
+    public static readonly PropertyID EstimatedPlayerCount = new(825308704);
+
+    // PersonReference (0 ContextID)
+    public static readonly PropertyID IsPlayer = new(862938733);
+    public static readonly PropertyID IsRetired = new(1329022573);
+    public static readonly PropertyID Age = new(825565216);
+    public static readonly PropertyID UniqueId = new(1970170212);
+    public static readonly PropertyID Name = new(1851878757);
+    public static readonly PropertyID Club = new(825630752);
+    public static readonly PropertyID LoanClub = new(1902993968);
+    public static readonly PropertyID Division = new(926162976);
+    public static readonly PropertyID AbilityGoalkeeper = new(1634428004);
+    public static readonly PropertyID PositionCombinedString = new(1349481289);
+
+    public static readonly PropertyID PlayerCurrentAbility = new(1346584898);
+    public static readonly PropertyID PlayerPotentialAbility = new(1347436866);
+
+    public static readonly PropertyID Minutes = new(1900760429);
+    public static readonly PropertyID ClubAppearancesThisSeason = new(1414297932);
+    public static readonly PropertyID ClubAverageRatingThisSeason = new(947483209);
+    public static readonly PropertyID LoanAppearances = new(1500394548);
+    public static readonly PropertyID LoanAverageRating = new(1836540726);
+    public static readonly PropertyID InternationalAppearancesThisSeason = new(1400076659);
+    public static readonly PropertyID InternationalAverageRatingThisSeason = new(1296915018);
+
+    public static readonly PropertyID Determination = new(825832992);
+    public static readonly PropertyID AttributeAmbition = new(1348562274);
+    public static readonly PropertyID AttributeProfessionalism = new(1349546607);
+    public static readonly PropertyID InjuryProneness = new(1349087346);
+
+    public static readonly PropertyID IsInjured = new(1349085550);
+    public static readonly PropertyID TimeMissedThisSeason = new(2053797197);
+
+    // ClubReference -> FacilityRatingReference -> Rating
+    public static readonly PropertyID TrainingFacilityRating = new(1970811472);
+    public static readonly PropertyID YouthFacilityRating = new(1246377830);
+    public static readonly PropertyID FacilityRating = new(842342432);
+}
+
+internal sealed class InteropBridge
+{
+    private const int PreFilterSlotCount = 256;
+    private const int ClubSlotCount = 32;
+    private const int DetailSlotCount = 32;
+
+    private const int PreFilterTimeoutTicks = 5;
+    private const int ClubTimeoutTicks = 8;
+    private const int DetailTimeoutTicks = 6;
+
+    private sealed class PreFilterSlot
+    {
+        public Bindings.Key PersonKey;
+        public Bindings.Key IsPlayerKey;
+        public Bindings.Key AgeKey;
+        public Bindings.Key UniqueIdKey;
+        public Bindings.Key ClubKey;
+        public Bindings.Key LoanClubKey;
+        public Bindings.Key DivisionKey;
+        public Bindings.Key ClubAppsKey;
+        public Bindings.Key ClubRatingKey;
+        public Bindings.Key LoanAppsKey;
+        public Bindings.Key LoanRatingKey;
+        public Bindings.Key TimeMissedKey;
+
+        public bool Busy;
+        public int DbIndex;
+        public int TicksWaiting;
+        public bool AnchorArrived;
+        public int SettleTicks;
+        public bool IsNullRecord;
+        public bool IsPlayerVal;
+    }
+
+    private sealed class ClubSlot
+    {
+        public Bindings.Key ClubKey;
+        public Bindings.Key TrainingRefKey;
+        public Bindings.Key TrainingRatingKey;
+        public Bindings.Key YouthRefKey;
+        public Bindings.Key YouthRatingKey;
+
+        public bool Busy;
+        public int ClubIndex;
+        public int TicksWaiting;
+        public bool GotTraining;
+        public bool GotYouth;
+        public int SettleTicks;
+        public int TrainingVal;
+        public int YouthVal;
+    }
+
+    private sealed class DetailSlot
+    {
+        public Bindings.Key PersonKey;
+        public readonly Dictionary<string, Bindings.Key> PropKeys = new();
+
+        public bool Busy;
+        public bool WaitingWriteFlush;
+        public Stage1Candidate? Candidate;
+        public int TicksWaiting;
+        public bool AnchorArrived;
+        public int SettleTicks;
+    }
+
+    private sealed class Stage1Record
+    {
+        public int DbIndex;
+        public int UniqueId;
+        public int Age;
+        public int ClubIndex;
+        public int TrainingClubIndex;
+        public string ClubKey = "";
+        public string DivisionKey = "";
+        public int ClubApps;
+        public float ClubRating;
+        public int LoanApps;
+        public float LoanRating;
+        public int DaysMissed;
+    }
+
+    private sealed class Stage1Candidate
+    {
+        public Stage1Record Record = null!;
+        public bool IsActiveLeague;
+        public bool IsOnActiveLoan;
+        public float EffectiveRating;
+    }
+
+    private Bindings? _bindings;
+    private Bindings.ValueChangedCallback? _keepAliveCallback;
+    private bool _slotsInitialized;
+
+    // Game-level bindings
+    private Bindings.Key _gameNodeKey;
+    private Bindings.Key _gameNameKey;
+    private Bindings.Key _dateCreatedKey;
+    private Bindings.Key _estimatedPlayersKey;
+    private Bindings.Key _currentGameDateKey;
+
+    private readonly PreFilterSlot[] _preSlots = new PreFilterSlot[PreFilterSlotCount];
+    private readonly ClubSlot[] _clubSlots = new ClubSlot[ClubSlotCount];
+    private readonly DetailSlot[] _detailSlots = new DetailSlot[DetailSlotCount];
+    private readonly Dictionary<ulong, Action<TypedValue?>> _keyListeners = new();
+    private readonly List<string> _activeDetailPropNames = new();
+
+    // Pending actions when events arrive before DataHandler/Bindings is ready
+    private bool _pendingSaveLoad;
+    private bool _pendingDateChange;
+    private int _saveLoadWaitTicks;
+    private int _dateChangeWaitTicks;
+
+    // Game clock & save state
+    private string _currentSaveName = "career";
+    private string _currentDateStr = "";
+    private int _estimatedPlayerCount = 30000;
+
+    // Player DB index cache (per session/save)
+    private readonly List<int> _cachedPlayerDbIndices = new();
+    private int _highWaterDbIndex;
+    private bool _hasPlayerCache;
+    private int _cacheCursor;
+
+    // Evaluation state machine
+    private enum ScanPhase { Idle, Stage1PreFilter, Stage2aFetchClubFacilities, Stage2bEvaluatePlayers }
+    private ScanPhase _phase = ScanPhase.Idle;
+    private int _nextScanDbIndex;
+    private int _consecutiveNullPersons;
+    private readonly Stopwatch _cycleStopwatch = new();
+    private readonly Stopwatch _stageStopwatch = new();
+
+    private readonly List<Stage1Record> _stage1Records = new();
+    private readonly Queue<int> _pendingClubIndices = new();
+    private readonly Dictionary<int, (int Training, int Youth)> _clubFacilitiesCache = new();
+    private readonly Queue<Stage1Candidate> _candidateQueue = new();
+
+    // Summary counters
+    private int _scannedPersons;
+    private int _evaluatedPlayers;
+    private int _grownPlayers;
+    private int _decayedPlayers;
+    private int _consolePlayerLogsThisCycle;
+    private int _activeDivisionsCount;
+    private int _inactiveDivisionsCount;
+    private int _clubsFetchedCount;
+    private int _clubsValidCount;
+    private long _clubsTrainingSum;
+    private long _clubsYouthSum;
+
+    private readonly ModConfig _cfg;
+    private readonly SaveStateTracker _state;
+    private readonly string _auditCsvPath;
+    private readonly Random _rng = new();
+
+    public InteropBridge(ModConfig cfg, SaveStateTracker state, string bepInExRootPath)
+    {
+        _cfg = cfg;
+        _state = state;
+        _auditCsvPath = Path.Combine(bepInExRootPath, "FM27DynamicPotential_Audit.csv");
+    }
+
+    private bool EnsureBindingsInitialized()
+    {
+        if (_slotsInitialized && _bindings != null)
+            return true;
+
+        if (Plugin.DataHandler == null)
+            return false;
+
+        try
+        {
+            var bindings = Plugin.DataHandler.BindingTree.m_bindings;
+            if (bindings == null)
+                return false;
+
+            _bindings = bindings;
+            _keepAliveCallback = DelegateSupport.ConvertDelegate<Bindings.ValueChangedCallback>(
+                new Action<Bindings.Key, TypedValue>(OnValueChangedCallback));
+
+            var owner = (Il2CppSystem.Object)Plugin.DataHandler;
+            var rootKey = Bindings.RootKey;
+
+            // 1. Bindings globais de GameReference
+            var gameRefTv = TypedValue.Create(GameReference.GetInstance());
+            _gameNodeKey = SetChildNode(ref rootKey, "FM27DP_Game", gameRefTv);
+            _gameNameKey = BindChildProperty(ref _gameNodeKey, "GameName", owner);
+            _dateCreatedKey = BindChildProperty(ref _gameNodeKey, "DateCreated", owner);
+            _estimatedPlayersKey = BindChildProperty(ref _gameNodeKey, "EstimatedPlayerCount", owner);
+            _currentGameDateKey = BindChildProperty(ref _gameNodeKey, "CurrentGameDate", owner);
+
+            _keyListeners[_currentGameDateKey.m_key] = OnCurrentGameDateChanged;
+            _keyListeners[_estimatedPlayersKey.m_key] = tv =>
+            {
+                int est = ReadInt(tv);
+                if (est > 0) _estimatedPlayerCount = est;
+            };
+
+            // 2. Validar propriedades detalhadas de PersonReference sem ContextID externo
+            var detailCandidates = new (string Name, PropertyID Id)[]
+            {
+                ("IsRetired", KnownProperties.IsRetired),
+                ("IsInjured", KnownProperties.IsInjured),
+                ("Name", KnownProperties.Name),
+                ("PlayerCurrentAbility", KnownProperties.PlayerCurrentAbility),
+                ("PlayerPotentialAbility", KnownProperties.PlayerPotentialAbility),
+                ("Minutes", KnownProperties.Minutes),
+                ("AbilityGoalkeeper", KnownProperties.AbilityGoalkeeper),
+                ("PositionCombinedString", KnownProperties.PositionCombinedString),
+                ("Determination", KnownProperties.Determination),
+                ("AttributeAmbition", KnownProperties.AttributeAmbition),
+                ("AttributeProfessionalism", KnownProperties.AttributeProfessionalism),
+                ("InjuryProneness", KnownProperties.InjuryProneness),
+                ("InternationalAppearancesThisSeason", KnownProperties.InternationalAppearancesThisSeason),
+                ("InternationalAverageRatingThisSeason", KnownProperties.InternationalAverageRatingThisSeason),
+            };
+
+            _activeDetailPropNames.Clear();
+            var ctxList = new Il2CppSystem.Collections.Generic.List<ContextID>();
+            foreach (var (pName, pId) in detailCandidates)
+            {
+                ctxList.Clear();
+                PersonReference.GetContextsInternal(pId.ID, ctxList);
+                if (ctxList.Count == 0)
+                {
+                    _activeDetailPropNames.Add(pName);
+                }
+                else if (_cfg.EnableDebugLog.Value)
+                {
+                    Plugin.Log.LogInfo($"[DynamicPotential] Property '{pName}' skipped (requires {ctxList.Count} ContextID).");
+                }
+            }
+
+            // 3. Criar 256 slots reutilizáveis para Fase 1 (11 propriedades leves)
+            var dummyPersonTv = TypedValue.Create(new PersonReference(0));
+            for (int i = 0; i < PreFilterSlotCount; i++)
+            {
+                var slot = new PreFilterSlot
+                {
+                    PersonKey = SetChildNode(ref rootKey, $"FM27DP_P{i}", dummyPersonTv)
+                };
+                slot.IsPlayerKey = BindChildProperty(ref slot.PersonKey, "IsPlayer", owner);
+                slot.AgeKey = BindChildProperty(ref slot.PersonKey, "Age", owner);
+                slot.UniqueIdKey = BindChildProperty(ref slot.PersonKey, "UniqueId", owner);
+                slot.ClubKey = BindChildProperty(ref slot.PersonKey, "Club", owner);
+                slot.LoanClubKey = BindChildProperty(ref slot.PersonKey, "LoanClub", owner);
+                slot.DivisionKey = BindChildProperty(ref slot.PersonKey, "Division", owner);
+                slot.ClubAppsKey = BindChildProperty(ref slot.PersonKey, "ClubAppearancesThisSeason", owner);
+                slot.ClubRatingKey = BindChildProperty(ref slot.PersonKey, "ClubAverageRatingThisSeason", owner);
+                slot.LoanAppsKey = BindChildProperty(ref slot.PersonKey, "LoanAppearances", owner);
+                slot.LoanRatingKey = BindChildProperty(ref slot.PersonKey, "LoanAverageRating", owner);
+                slot.TimeMissedKey = BindChildProperty(ref slot.PersonKey, "TimeMissedThisSeason", owner);
+
+                int captured = i;
+                _keyListeners[slot.IsPlayerKey.m_key] = tv => OnPreSlotIsPlayer(captured, tv);
+                _preSlots[i] = slot;
+            }
+
+            // 4. Criar 32 slots reutilizáveis para Passo 2.5 (ClubReference -> FacilityRatingReference -> Rating)
+            var dummyClubTv = TypedValue.Create(new ClubReference(0));
+            for (int i = 0; i < ClubSlotCount; i++)
+            {
+                var cSlot = new ClubSlot
+                {
+                    ClubKey = SetChildNode(ref rootKey, $"FM27DP_C{i}", dummyClubTv)
+                };
+                cSlot.TrainingRefKey = BindChildProperty(ref cSlot.ClubKey, "TrainingFacilityRating", owner);
+                cSlot.TrainingRatingKey = BindChildProperty(ref cSlot.TrainingRefKey, "Rating", owner);
+                cSlot.YouthRefKey = BindChildProperty(ref cSlot.ClubKey, "YouthFacilityRating", owner);
+                cSlot.YouthRatingKey = BindChildProperty(ref cSlot.YouthRefKey, "Rating", owner);
+
+                int captured = i;
+                _keyListeners[cSlot.TrainingRatingKey.m_key] = tv => OnClubSlotTrainingRating(captured, tv);
+                _keyListeners[cSlot.YouthRatingKey.m_key] = tv => OnClubSlotYouthRating(captured, tv);
+                _clubSlots[i] = cSlot;
+            }
+
+            // 5. Criar 32 slots reutilizáveis para Fase 2b (Avaliação detalhada + escrita de PA)
+            for (int i = 0; i < DetailSlotCount; i++)
+            {
+                var dSlot = new DetailSlot
+                {
+                    PersonKey = SetChildNode(ref rootKey, $"FM27DP_D{i}", dummyPersonTv)
+                };
+                int captured = i;
+                foreach (string propName in _activeDetailPropNames)
+                {
+                    var pk = BindChildProperty(ref dSlot.PersonKey, propName, owner);
+                    dSlot.PropKeys[propName] = pk;
+                    if (propName == "PlayerPotentialAbility")
+                    {
+                        _keyListeners[pk.m_key] = _ => OnDetailSlotAnchorReceived(captured);
+                    }
+                }
+                _detailSlots[i] = dSlot;
+            }
+
+            _slotsInitialized = true;
+            Plugin.Log.LogInfo($"[DynamicPotential] SI.Bindable tree initialized ({PreFilterSlotCount} pre-slots, {ClubSlotCount} club-slots, {DetailSlotCount} detail-slots, {_activeDetailPropNames.Count} detail props).");
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Plugin.Log.LogError($"[DynamicPotential] Failed to initialize SI.Bindable: {ex}");
+            return false;
+        }
+    }
+
+    private Bindings.Key SetChildNode(ref Bindings.Key parentKey, string name, TypedValue value)
+    {
+        Il2CppSystem.ReadOnlySpan<char> span = BindingPath.Create(name);
+        return _bindings!.Set(ref parentKey, ref span, value, Bindings.NodeFlags.Temporary, Bindings.SetFlags.Default);
+    }
+
+    private Bindings.Key BindChildProperty(ref Bindings.Key parentKey, string propName, Il2CppSystem.Object owner)
+    {
+        Il2CppSystem.ReadOnlySpan<char> span = BindingPath.Create(propName);
+        return _bindings!.Bind(ref parentKey, ref span, owner, _keepAliveCallback!);
+    }
+
+    private static void OnValueChangedCallback(Bindings.Key key, TypedValue value)
+    {
+        // Subscrição ativa em SI.Bindable; entrega tratada em OnBindingsSetInternalPostfix.
+    }
+
+    public void OnBindingsSetInternalPostfix(ulong keyId, TypedValue? value, Bindings.SetFlags flags)
+    {
+        if ((flags & Bindings.SetFlags.UpdateHandler) != 0)
+            return;
+
+        if (_keyListeners.TryGetValue(keyId, out var listener))
+        {
+            try { listener(value); }
+            catch (Exception ex) { Plugin.Log.LogWarning($"[DynamicPotential] Listener error: {ex.Message}"); }
+        }
+    }
+
+    public void ResetOnSaveLoad()
+    {
+        if (_cfg.EnableDebugLog.Value)
+            Plugin.Log.LogInfo("[DynamicPotential] Save load/creation event detected.");
+
+        _phase = ScanPhase.Idle;
+        _stage1Records.Clear();
+        _pendingClubIndices.Clear();
+        _clubFacilitiesCache.Clear();
+        _candidateQueue.Clear();
+        _cachedPlayerDbIndices.Clear();
+        _highWaterDbIndex = 0;
+        _hasPlayerCache = false;
+        _cacheCursor = 0;
+
+        for (int i = 0; i < PreFilterSlotCount; i++)
+            if (_preSlots[i] != null) _preSlots[i].Busy = false;
+        for (int i = 0; i < ClubSlotCount; i++)
+            if (_clubSlots[i] != null) _clubSlots[i].Busy = false;
+        for (int i = 0; i < DetailSlotCount; i++)
+            if (_detailSlots[i] != null) { _detailSlots[i].Busy = false; _detailSlots[i].WaitingWriteFlush = false; }
+
+        _pendingSaveLoad = true;
+        _saveLoadWaitTicks = 12;
+    }
+
+    public void OnDateChangedEvent()
+    {
+        if (_cfg.EnableDebugLog.Value)
+            Plugin.Log.LogInfo("[DynamicPotential] EventFmxDateChange detected.");
+
+        _pendingDateChange = true;
+        _dateChangeWaitTicks = 6;
+    }
+
+    private void OnCurrentGameDateChanged(TypedValue? dateTv)
+    {
+        if (TryDecodeGameDate(dateTv, out var dt))
+            _currentDateStr = dt.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+    }
+
+    public void OnSubsystemTick()
+    {
+        if (!EnsureBindingsInitialized() || _bindings == null)
+            return;
+
+        if (_pendingSaveLoad)
+        {
+            if (_saveLoadWaitTicks > 0)
+            {
+                _saveLoadWaitTicks--;
+                if (_saveLoadWaitTicks == 10)
+                    _bindings.Set(ref _gameNodeKey, TypedValue.Create(GameReference.GetInstance()), Bindings.SetFlags.ForceUpdateValue);
+            }
+            else
+            {
+                _pendingSaveLoad = false;
+                CompleteSaveLoadInit();
+            }
+        }
+
+        if (_pendingDateChange && !_pendingSaveLoad)
+        {
+            if (_dateChangeWaitTicks > 0)
+            {
+                _dateChangeWaitTicks--;
+                if (_dateChangeWaitTicks == 5)
+                    _bindings.Set(ref _gameNodeKey, TypedValue.Create(GameReference.GetInstance()), Bindings.SetFlags.ForceUpdateValue);
+            }
+            else
+            {
+                _pendingDateChange = false;
+                EvaluateDateAdvance();
+            }
+        }
+
+        switch (_phase)
+        {
+            case ScanPhase.Stage1PreFilter:
+                TickStage1PreFilter();
+                break;
+            case ScanPhase.Stage2aFetchClubFacilities:
+                TickStage2aClubFacilities();
+                break;
+            case ScanPhase.Stage2bEvaluatePlayers:
+                TickStage2bDetailedEvaluation();
+                break;
+        }
+    }
+
+    private void CompleteSaveLoadInit()
+    {
+        string rawSaveName = ReadString(_bindings!.Get(ref _gameNameKey));
+        var createdTv = _bindings.Get(ref _dateCreatedKey);
+        string createdRaw = ReadString(createdTv);
+        int est = ReadInt(_bindings.Get(ref _estimatedPlayersKey));
+        if (est > 0) _estimatedPlayerCount = est;
+
+        string cleanBase = Regex.Replace(rawSaveName ?? "", @"\s*\([^)]*\d+[^)]*\)\s*$", "").Trim();
+        cleanBase = cleanBase.Trim('_', ' ');
+
+        string createdSuffix = ExtractPackedDateOrHash(createdRaw);
+        if (!string.IsNullOrWhiteSpace(cleanBase))
+            _currentSaveName = string.IsNullOrEmpty(createdSuffix) ? cleanBase : $"{cleanBase}_{createdSuffix}";
+        else
+            _currentSaveName = !string.IsNullOrEmpty(createdSuffix) ? $"save_{createdSuffix}" : "career";
+
+        _state.LoadForSave(_currentSaveName);
+
+        var dateTv = _bindings.Get(ref _currentGameDateKey);
+        if (TryDecodeGameDate(dateTv, out var gameDate))
+        {
+            _currentDateStr = gameDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+            int totalDays = (int)(gameDate.Date - new System.DateTime(1900, 1, 1)).TotalDays;
+            if (_state.LastEvaluationTotalDays < 0)
+            {
+                _state.LastEvaluationTotalDays = totalDays;
+                _state.Save();
+            }
+        }
+
+        Plugin.Log.LogInfo($"[DynamicPotential] Save '{_state.SaveKey}' initialized | Date={_currentDateStr} | EstimatedPlayers={_estimatedPlayerCount} | LastEvalDay={_state.LastEvaluationTotalDays} | Cycles={_state.EvaluationCycleCount}");
+    }
+
+    private void EvaluateDateAdvance()
+    {
+        var dateTv = _bindings!.Get(ref _currentGameDateKey);
+        if (!TryDecodeGameDate(dateTv, out var gameDate))
+        {
+            Plugin.Log.LogWarning($"[DynamicPotential] Unable to decode CurrentGameDate ('{ReadString(dateTv)}').");
+            return;
+        }
+
+        _currentDateStr = gameDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        int totalDays = (int)(gameDate.Date - new System.DateTime(1900, 1, 1)).TotalDays;
+
+        if (_state.LastEvaluationTotalDays < 0)
+        {
+            _state.LastEvaluationTotalDays = totalDays;
+            _state.Save();
+        }
+
+        int elapsed = totalDays - _state.LastEvaluationTotalDays;
+        bool forceNow = _cfg.ForceEvaluateOnNextDay.Value;
+
+        if (_cfg.EnableDebugLog.Value)
+            Plugin.Log.LogInfo($"[DynamicPotential] Current date: {_currentDateStr} | Days since last evaluation: {elapsed}/{_cfg.EvaluationPeriodDays.Value} | ForceNext={forceNow}");
+
+        if (forceNow || elapsed >= Math.Max(1, _cfg.EvaluationPeriodDays.Value))
+        {
+            if (forceNow)
+            {
+                _cfg.ForceEvaluateOnNextDay.Value = false;
+                Plugin.Instance.Config.Save();
+            }
+
+            _state.LastEvaluationTotalDays = totalDays;
+            _state.EvaluationCycleCount++;
+            StartEvaluationCycle();
+        }
+    }
+
+    private void StartEvaluationCycle()
+    {
+        if (_phase != ScanPhase.Idle)
+            return;
+
+        _cycleStopwatch.Restart();
+        _stageStopwatch.Restart();
+
+        _phase = ScanPhase.Stage1PreFilter;
+        _cacheCursor = 0;
+        _nextScanDbIndex = _hasPlayerCache ? _highWaterDbIndex + 1 : 0;
+        _consecutiveNullPersons = 0;
+
+        _stage1Records.Clear();
+        _pendingClubIndices.Clear();
+        _clubFacilitiesCache.Clear();
+        _candidateQueue.Clear();
+
+        _scannedPersons = 0;
+        _evaluatedPlayers = 0;
+        _grownPlayers = 0;
+        _decayedPlayers = 0;
+        _consolePlayerLogsThisCycle = 0;
+        _activeDivisionsCount = 0;
+        _inactiveDivisionsCount = 0;
+        _clubsFetchedCount = 0;
+        _clubsValidCount = 0;
+        _clubsTrainingSum = 0;
+        _clubsYouthSum = 0;
+
+        for (int i = 0; i < PreFilterSlotCount; i++)
+            _preSlots[i].Busy = false;
+        for (int i = 0; i < ClubSlotCount; i++)
+            _clubSlots[i].Busy = false;
+        for (int i = 0; i < DetailSlotCount; i++)
+        {
+            _detailSlots[i].Busy = false;
+            _detailSlots[i].WaitingWriteFlush = false;
+        }
+
+        string mode = _hasPlayerCache ? $"cache={_cachedPlayerDbIndices.Count} + new>={_nextScanDbIndex}" : "full scan";
+        Plugin.Log.LogInfo($"[DynamicPotential] >>> Starting Cycle #{_state.EvaluationCycleCount} ({_currentDateStr}, {mode})...");
+    }
+
+    // =========================================================================
+    // PASSO 1: FASE 1 LEVE (256 SLOTS, ANCORA EM IsPlayer + 1 SETTLE TICK)
+    // =========================================================================
+
+    private void OnPreSlotIsPlayer(int slotIdx, TypedValue? tv)
+    {
+        var slot = _preSlots[slotIdx];
+        if (!slot.Busy) return;
+        slot.AnchorArrived = true;
+        if (tv == null || tv.IsNull)
+        {
+            slot.IsNullRecord = true;
+            slot.IsPlayerVal = false;
+        }
+        else
+        {
+            slot.IsNullRecord = false;
+            slot.IsPlayerVal = ReadBool(tv);
+        }
+    }
+
+    private void TickStage1PreFilter()
+    {
+        int minIndexBeforeStop = Math.Max(_estimatedPlayerCount, 10000);
+        const int maxHardIndex = 500_000;
+        int busyCount = 0;
+
+        for (int i = 0; i < PreFilterSlotCount; i++)
+        {
+            var slot = _preSlots[i];
+            if (slot.Busy)
+            {
+                slot.TicksWaiting++;
+
+                bool ready;
+                if (slot.AnchorArrived)
+                {
+                    if (slot.IsNullRecord || !slot.IsPlayerVal)
+                    {
+                        ready = true;
+                    }
+                    else
+                    {
+                        slot.SettleTicks++;
+                        ready = slot.SettleTicks >= 1;
+                    }
+                }
+                else
+                {
+                    ready = slot.TicksWaiting >= PreFilterTimeoutTicks;
+                }
+
+                if (!ready)
+                {
+                    busyCount++;
+                    continue;
+                }
+
+                ProcessCompletedPreSlot(slot);
+                slot.Busy = false;
+            }
+
+            if (TryDequeueNextStage1DbIndex(minIndexBeforeStop, maxHardIndex, out int dbIdx))
+            {
+                _scannedPersons++;
+                slot.DbIndex = dbIdx;
+                slot.Busy = true;
+                slot.TicksWaiting = 0;
+                slot.AnchorArrived = false;
+                slot.SettleTicks = 0;
+                slot.IsNullRecord = false;
+                slot.IsPlayerVal = false;
+
+                _bindings!.Set(ref slot.PersonKey, TypedValue.Create(new PersonReference(dbIdx)), Bindings.SetFlags.ForceUpdateValue);
+                busyCount++;
+            }
+        }
+
+        if (busyCount == 0)
+        {
+            if (!_hasPlayerCache)
+                _hasPlayerCache = true;
+
+            double s1Secs = _stageStopwatch.Elapsed.TotalSeconds;
+            Plugin.Log.LogInfo($"[DynamicPotential] Stage 1 completed in {s1Secs:F2}s: {_scannedPersons} records inspected, {_stage1Records.Count} players (16-29yo), cache={_cachedPlayerDbIndices.Count}.");
+
+            RunStep2LeagueClassificationAndFilter();
+        }
+    }
+
+    private bool TryDequeueNextStage1DbIndex(int minIndexBeforeStop, int maxHardIndex, out int dbIdx)
+    {
+        if (_hasPlayerCache && _cacheCursor < _cachedPlayerDbIndices.Count)
+        {
+            dbIdx = _cachedPlayerDbIndices[_cacheCursor++];
+            return true;
+        }
+
+        int stopNullThreshold = _hasPlayerCache ? 400 : 800;
+        bool stopScanning = _nextScanDbIndex >= maxHardIndex ||
+                            (_nextScanDbIndex > minIndexBeforeStop && _consecutiveNullPersons >= stopNullThreshold);
+        if (stopScanning)
+        {
+            dbIdx = -1;
+            return false;
+        }
+
+        dbIdx = _nextScanDbIndex++;
+        return true;
+    }
+
+    private void ProcessCompletedPreSlot(PreFilterSlot slot)
+    {
+        if (slot.IsNullRecord || !slot.AnchorArrived)
+        {
+            _consecutiveNullPersons++;
+            return;
+        }
+
+        _consecutiveNullPersons = 0;
+        if (!slot.IsPlayerVal)
+            return;
+
+        int age = ReadInt(_bindings!.Get(ref slot.AgeKey));
+        if (slot.DbIndex > _highWaterDbIndex)
+            _highWaterDbIndex = slot.DbIndex;
+
+        // Mantém em cache apenas quem está até aos 30 anos (inclui futuros 16-29 e margem para GR)
+        if (!_hasPlayerCache && age <= 30)
+            _cachedPlayerDbIndices.Add(slot.DbIndex);
+        else if (_hasPlayerCache && slot.DbIndex >= _highWaterDbIndex && age <= 30 && !_cachedPlayerDbIndices.Contains(slot.DbIndex))
+            _cachedPlayerDbIndices.Add(slot.DbIndex);
+
+        if (age < 16 || age > 29)
+            return;
+
+        int uid = ReadInt(_bindings.Get(ref slot.UniqueIdKey));
+        var clubTv = _bindings.Get(ref slot.ClubKey);
+        var loanClubTv = _bindings.Get(ref slot.LoanClubKey);
+        var divTv = _bindings.Get(ref slot.DivisionKey);
+
+        int clubIdx = ReadDbRecordIndex(clubTv);
+        int loanClubIdx = ReadDbRecordIndex(loanClubTv);
+        int divIdx = ReadDbRecordIndex(divTv);
+
+        string clubKey = clubIdx >= 0 ? $"C:{clubIdx}" : ReadString(clubTv).Trim();
+        string divKey = divIdx >= 0 ? $"D:{divIdx}" : ReadString(divTv).Trim();
+
+        int clubApps = Math.Max(0, ReadInt(_bindings.Get(ref slot.ClubAppsKey)));
+        float clubRtg = NormalizeRating(ReadFloat(_bindings.Get(ref slot.ClubRatingKey)));
+        int loanApps = Math.Max(0, ReadInt(_bindings.Get(ref slot.LoanAppsKey)));
+        float loanRtg = NormalizeRating(ReadFloat(_bindings.Get(ref slot.LoanRatingKey)));
+        int daysMissed = ParseDurationDays(_bindings.Get(ref slot.TimeMissedKey));
+
+        _stage1Records.Add(new Stage1Record
+        {
+            DbIndex = slot.DbIndex,
+            UniqueId = uid != 0 ? uid : (1_000_000_000 + slot.DbIndex),
+            Age = age,
+            ClubIndex = clubIdx,
+            TrainingClubIndex = loanClubIdx >= 0 ? loanClubIdx : clubIdx,
+            ClubKey = clubKey,
+            DivisionKey = divKey,
+            ClubApps = clubApps,
+            ClubRating = clubRtg,
+            LoanApps = loanApps,
+            LoanRating = loanRtg,
+            DaysMissed = daysMissed
+        });
+    }
+
+    // =========================================================================
+    // PASSO 2: DETEÇÃO DE LIGAS ATIVAS & PRÉ-FILTRO EM MEMÓRIA (< 5 ms)
+    // =========================================================================
+
+    private void RunStep2LeagueClassificationAndFilter()
+    {
+        // 1. Agrupar clubes por divisão e verificar quais têm jogos reais
+        var divClubs = new Dictionary<string, Dictionary<string, (int AppsGe2, int AppsGe4)>>();
+        foreach (var r in _stage1Records)
+        {
+            if (string.IsNullOrEmpty(r.DivisionKey) || string.IsNullOrEmpty(r.ClubKey))
+                continue;
+
+            if (!divClubs.TryGetValue(r.DivisionKey, out var clubsMap))
+            {
+                clubsMap = new Dictionary<string, (int, int)>();
+                divClubs[r.DivisionKey] = clubsMap;
+            }
+
+            clubsMap.TryGetValue(r.ClubKey, out var counts);
+            if (r.ClubApps >= 2) counts.AppsGe2++;
+            if (r.ClubApps >= 4) counts.AppsGe4++;
+            clubsMap[r.ClubKey] = counts;
+        }
+
+        var activeDivisions = new HashSet<string>();
+        foreach (var (divKey, clubsMap) in divClubs)
+        {
+            int totalClubs = clubsMap.Count;
+            int activeClubs = 0;
+            foreach (var counts in clubsMap.Values)
+            {
+                if (counts.AppsGe2 >= 5 || counts.AppsGe4 >= 1)
+                    activeClubs++;
+            }
+
+            float ratio = (float)activeClubs / Math.Max(1, totalClubs);
+            if (activeClubs >= 4 && ratio >= 0.40f)
+                activeDivisions.Add(divKey);
+        }
+
+        _activeDivisionsCount = activeDivisions.Count;
+        _inactiveDivisionsCount = Math.Max(0, divClubs.Count - activeDivisions.Count);
+
+        // 2. Filtrar candidatos e atualizar minutos em RAM para jogadores de ligas ativas não enviados à Fase 2
+        int cyclesPer6Months = Math.Max(1, (int)Math.Round(180.0 / Math.Max(1, _cfg.EvaluationPeriodDays.Value)));
+        bool isInactivityWindow = (_state.EvaluationCycleCount % cyclesPer6Months) == 0;
+        var uniqueClubSet = new HashSet<int>();
+
+        foreach (var r in _stage1Records)
+        {
+            bool isActiveLeague = !string.IsNullOrEmpty(r.DivisionKey) && activeDivisions.Contains(r.DivisionKey);
+            bool isOnActiveLoan = r.LoanApps >= 2;
+            float effRtg = ComputeEffectiveRating(r.ClubApps, r.ClubRating, r.LoanApps, r.LoanRating);
+
+            if (!isActiveLeague && !isOnActiveLoan)
+            {
+                if (_cfg.AllowMinimalUnloadedInternationalBuff.Value && effRtg >= 7.35f)
+                {
+                    EnqueueCandidate(r, false, false, effRtg, uniqueClubSet);
+                }
+                continue;
+            }
+
+            int estMinutes = (r.ClubApps + r.LoanApps) * 75;
+            bool growthCandidate = estMinutes >= 225 && effRtg >= 7.05f;
+            bool injuryCandidate = r.DaysMissed >= _cfg.SevereInjuryDays.Value;
+            bool semiAnnualCandidate = isInactivityWindow &&
+                                       r.Age >= _cfg.MinAgeForInactivityDecay.Value &&
+                                       r.Age <= _cfg.MaxAgeForInactivityDecay.Value &&
+                                       ((estMinutes < 300 && effRtg < _cfg.ProtectedSubMinRating.Value) ||
+                                        (_cfg.EnableFlopDecay.Value && estMinutes >= 450 && effRtg > 0.1f && effRtg < _cfg.FlopMaxRating.Value + 0.05f));
+
+            if (growthCandidate || injuryCandidate || semiAnnualCandidate)
+            {
+                EnqueueCandidate(r, isActiveLeague, isOnActiveLoan, effRtg, uniqueClubSet);
+            }
+            else
+            {
+                _state.RecordCycleMinutesOnly(r.UniqueId, estMinutes, cyclesPer6Months);
+            }
+        }
+
+        foreach (int cIdx in uniqueClubSet)
+            _pendingClubIndices.Enqueue(cIdx);
+
+        Plugin.Log.LogInfo($"[DynamicPotential] Step 2 completed: active divisions={_activeDivisionsCount}, inactive={_inactiveDivisionsCount} | Stage 2 candidates={_candidateQueue.Count} (unique clubs={_pendingClubIndices.Count}).");
+
+        _stageStopwatch.Restart();
+        if (_cfg.EnableFacilitiesModifier.Value && _pendingClubIndices.Count > 0)
+            _phase = ScanPhase.Stage2aFetchClubFacilities;
+        else
+            _phase = ScanPhase.Stage2bEvaluatePlayers;
+    }
+
+    private void EnqueueCandidate(
+        Stage1Record r,
+        bool isActiveLeague,
+        bool isOnActiveLoan,
+        float effRtg,
+        HashSet<int> uniqueClubSet)
+    {
+        _candidateQueue.Enqueue(new Stage1Candidate
+        {
+            Record = r,
+            IsActiveLeague = isActiveLeague,
+            IsOnActiveLoan = isOnActiveLoan,
+            EffectiveRating = effRtg
+        });
+
+        if (r.TrainingClubIndex >= 0)
+            uniqueClubSet.Add(r.TrainingClubIndex);
+    }
+
+    // =========================================================================
+    // PASSO 2.5: CACHE DE INSTALAÇÕES POR CLUBE ATIVO (32 CLUB-SLOTS)
+    // =========================================================================
+
+    private void OnClubSlotTrainingRating(int slotIdx, TypedValue? tv)
+    {
+        var cSlot = _clubSlots[slotIdx];
+        if (!cSlot.Busy) return;
+        cSlot.GotTraining = true;
+        cSlot.TrainingVal = ReadInt(tv);
+    }
+
+    private void OnClubSlotYouthRating(int slotIdx, TypedValue? tv)
+    {
+        var cSlot = _clubSlots[slotIdx];
+        if (!cSlot.Busy) return;
+        cSlot.GotYouth = true;
+        cSlot.YouthVal = ReadInt(tv);
+    }
+
+    private void TickStage2aClubFacilities()
+    {
+        int busyCount = 0;
+
+        for (int i = 0; i < ClubSlotCount; i++)
+        {
+            var cSlot = _clubSlots[i];
+            if (cSlot.Busy)
+            {
+                cSlot.TicksWaiting++;
+                bool ready;
+                if (cSlot.GotTraining && cSlot.GotYouth)
+                {
+                    cSlot.SettleTicks++;
+                    ready = cSlot.SettleTicks >= 1;
+                }
+                else
+                {
+                    ready = cSlot.TicksWaiting >= ClubTimeoutTicks;
+                }
+
+                if (!ready)
+                {
+                    busyCount++;
+                    continue;
+                }
+
+                int tVal = cSlot.GotTraining ? cSlot.TrainingVal : ReadInt(_bindings!.Get(ref cSlot.TrainingRatingKey));
+                int yVal = cSlot.GotYouth ? cSlot.YouthVal : ReadInt(_bindings!.Get(ref cSlot.YouthRatingKey));
+                if (tVal is < 1 or > 20) tVal = 0;
+                if (yVal is < 1 or > 20) yVal = 0;
+
+                _clubFacilitiesCache[cSlot.ClubIndex] = (tVal, yVal);
+                _clubsFetchedCount++;
+                if (tVal > 0 || yVal > 0)
+                {
+                    _clubsValidCount++;
+                    _clubsTrainingSum += tVal > 0 ? tVal : 10;
+                    _clubsYouthSum += yVal > 0 ? yVal : 10;
+                }
+
+                cSlot.Busy = false;
+            }
+
+            if (_pendingClubIndices.Count > 0)
+            {
+                int clubIdx = _pendingClubIndices.Dequeue();
+                cSlot.ClubIndex = clubIdx;
+                cSlot.Busy = true;
+                cSlot.TicksWaiting = 0;
+                cSlot.GotTraining = false;
+                cSlot.GotYouth = false;
+                cSlot.SettleTicks = 0;
+                cSlot.TrainingVal = 0;
+                cSlot.YouthVal = 0;
+
+                _bindings!.Set(ref cSlot.ClubKey, TypedValue.Create(new ClubReference(clubIdx)), Bindings.SetFlags.ForceUpdateValue);
+                busyCount++;
+            }
+        }
+
+        if (busyCount == 0 && _pendingClubIndices.Count == 0)
+        {
+            double secs = _stageStopwatch.Elapsed.TotalSeconds;
+            float avgT = _clubsValidCount > 0 ? (float)_clubsTrainingSum / _clubsValidCount : 0f;
+            float avgY = _clubsValidCount > 0 ? (float)_clubsYouthSum / _clubsValidCount : 0f;
+            Plugin.Log.LogInfo($"[DynamicPotential] Stage 2a (Clubs) completed in {secs:F2}s: {_clubsFetchedCount} clubs read (valid={_clubsValidCount}, avg Training={avgT:F1}, Youth={avgY:F1}).");
+
+            _stageStopwatch.Restart();
+            _phase = ScanPhase.Stage2bEvaluatePlayers;
+        }
+    }
+
+    // =========================================================================
+    // PASSO 3: FASE 2b DETALHADA (32 SLOTS, ÂNCORA EM PA + 1 SETTLE TICK)
+    // =========================================================================
+
+    private void OnDetailSlotAnchorReceived(int slotIdx)
+    {
+        var dSlot = _detailSlots[slotIdx];
+        if (!dSlot.Busy || dSlot.WaitingWriteFlush) return;
+        dSlot.AnchorArrived = true;
+    }
+
+    private void TickStage2bDetailedEvaluation()
+    {
+        int busyCount = 0;
+
+        for (int i = 0; i < DetailSlotCount; i++)
+        {
+            var dSlot = _detailSlots[i];
+            if (dSlot.Busy)
+            {
+                if (dSlot.WaitingWriteFlush)
+                {
+                    dSlot.TicksWaiting++;
+                    if (dSlot.TicksWaiting < 2)
+                    {
+                        busyCount++;
+                        continue;
+                    }
+                    dSlot.WaitingWriteFlush = false;
+                    dSlot.Busy = false;
+                }
+                else
+                {
+                    dSlot.TicksWaiting++;
+                    bool ready;
+                    if (dSlot.AnchorArrived)
+                    {
+                        dSlot.SettleTicks++;
+                        ready = dSlot.SettleTicks >= 1;
+                    }
+                    else
+                    {
+                        ready = dSlot.TicksWaiting >= DetailTimeoutTicks;
+                    }
+
+                    if (!ready)
+                    {
+                        busyCount++;
+                        continue;
+                    }
+
+                    bool wrotePa = EvaluateAndApplyDetailSlot(dSlot);
+                    if (wrotePa)
+                    {
+                        dSlot.WaitingWriteFlush = true;
+                        dSlot.TicksWaiting = 0;
+                        busyCount++;
+                        continue;
+                    }
+
+                    dSlot.Busy = false;
+                }
+            }
+
+            if (_candidateQueue.Count > 0)
+            {
+                var cand = _candidateQueue.Dequeue();
+                dSlot.Candidate = cand;
+                dSlot.Busy = true;
+                dSlot.WaitingWriteFlush = false;
+                dSlot.TicksWaiting = 0;
+                dSlot.AnchorArrived = false;
+                dSlot.SettleTicks = 0;
+
+                _bindings!.Set(ref dSlot.PersonKey, TypedValue.Create(new PersonReference(cand.Record.DbIndex)), Bindings.SetFlags.ForceUpdateValue);
+                busyCount++;
+            }
+        }
+
+        if (busyCount == 0 && _candidateQueue.Count == 0)
+        {
+            _phase = ScanPhase.Idle;
+            _state.Save();
+            _cycleStopwatch.Stop();
+            Plugin.Log.LogInfo($"[DynamicPotential] <<< Cycle #{_state.EvaluationCycleCount} completed in {_cycleStopwatch.Elapsed.TotalSeconds:F2}s ({_currentDateStr}): evaluated={_evaluatedPlayers}, grown={_grownPlayers}, decayed={_decayedPlayers}.");
+        }
+    }
+
+    private bool EvaluateAndApplyDetailSlot(DetailSlot dSlot)
+    {
+        var cand = dSlot.Candidate;
+        if (cand == null) return false;
+
+        var r = cand.Record;
+        _evaluatedPlayers++;
+
+        TypedValue? GetProp(string name)
+        {
+            if (dSlot.PropKeys.TryGetValue(name, out var k))
+                return _bindings!.Get(ref k);
+            return null;
+        }
+
+        int rawMinutes = ReadInt(GetProp("Minutes"));
+        int totalApps = r.ClubApps + r.LoanApps;
+        int seasonMinutes = rawMinutes > 0
+            ? Math.Max(rawMinutes, r.LoanApps * 70)
+            : totalApps * 75;
+
+        int gkAbility = ReadInt(GetProp("AbilityGoalkeeper"));
+        string posStr = ReadString(GetProp("PositionCombinedString"));
+
+        int trainFac = 0;
+        int youthFac = 0;
+        if (_cfg.EnableFacilitiesModifier.Value &&
+            r.TrainingClubIndex >= 0 &&
+            _clubFacilitiesCache.TryGetValue(r.TrainingClubIndex, out var fac))
+        {
+            trainFac = fac.Training;
+            youthFac = fac.Youth;
+        }
+
+        var snap = new PlayerSnapshot
+        {
+            DbIndex = r.DbIndex,
+            UniqueId = r.UniqueId,
+            Name = CleanPersonName(ReadString(GetProp("Name")), r.DbIndex),
+            Age = r.Age,
+            IsRetired = ReadBool(GetProp("IsRetired")),
+            IsGoalkeeper = gkAbility >= 15 ||
+                           posStr.Contains("GK", StringComparison.OrdinalIgnoreCase) ||
+                           posStr.Contains("GR", StringComparison.OrdinalIgnoreCase),
+            IsActiveLeague = cand.IsActiveLeague,
+            IsOnActiveLoan = cand.IsOnActiveLoan,
+            CA = ReadInt(GetProp("PlayerCurrentAbility")),
+            PA = ReadInt(GetProp("PlayerPotentialAbility")),
+            SeasonMinutes = seasonMinutes,
+            AverageRating = cand.EffectiveRating,
+            InternationalApps = Math.Max(0, ReadInt(GetProp("InternationalAppearancesThisSeason"))),
+            InternationalRating = NormalizeRating(ReadFloat(GetProp("InternationalAverageRatingThisSeason"))),
+            Determination = ReadInt(GetProp("Determination")),
+            Ambition = ReadInt(GetProp("AttributeAmbition")),
+            Professionalism = ReadInt(GetProp("AttributeProfessionalism")),
+            InjuryProneness = ReadInt(GetProp("InjuryProneness")),
+            IsCurrentlyInjured = ReadBool(GetProp("IsInjured")),
+            DaysMissedThisSeason = r.DaysMissed,
+            TrainingFacilityRating = trainFac,
+            YouthFacilityRating = youthFac
+        };
+
+        var hist = _state.GetOrCreate(r.UniqueId, snap.SeasonMinutes);
+        var decision = DynamicPotentialEvaluator.Evaluate(in snap, hist, _cfg, _rng);
+
+        if (decision.Delta != 0 && dSlot.PropKeys.TryGetValue("PlayerPotentialAbility", out var paKey))
+        {
+            _bindings!.Set(ref paKey, TypedValue.Create(decision.NewPA), Bindings.SetFlags.UpdateHandler);
+
+            if (decision.Delta > 0) _grownPlayers++;
+            else _decayedPlayers++;
+
+            RecordAuditChange(in snap, in decision);
+            return true;
+        }
+
+        return false;
+    }
+
+    private void RecordAuditChange(in PlayerSnapshot p, in EvaluationDecision d)
+    {
+        if (_cfg.EnableDebugLog.Value && _consolePlayerLogsThisCycle < _cfg.MaxConsolePlayerLogsPerCycle.Value)
+        {
+            _consolePlayerLogsThisCycle++;
+            string sign = d.Delta > 0 ? $"+{d.Delta}" : d.Delta.ToString(CultureInfo.InvariantCulture);
+            Plugin.Log.LogInfo($"[DynamicPotential:PA] {p.Name} ({p.Age}y, UID={p.UniqueId}) | CA={p.CA} | PA {d.OldPA} -> {d.NewPA} ({sign}) | {d.Reason}");
+        }
+
+        if (!_cfg.WriteAuditCsv.Value)
+            return;
+
+        try
+        {
+            bool writeHeader = !File.Exists(_auditCsvPath);
+            using var sw = new StreamWriter(_auditCsvPath, append: true, Encoding.UTF8);
+            if (writeHeader)
+                sw.WriteLine("GameDate,UniqueId,Name,Age,CA,OldPA,NewPA,Delta,SeasonMinutes,AvgRating,FacilityRating,Reason");
+
+            string safeName = p.Name.Replace('"', '\'');
+            sw.WriteLine(string.Create(CultureInfo.InvariantCulture,
+                $"\"{_currentDateStr}\",{p.UniqueId},\"{safeName}\",{p.Age},{p.CA},{d.OldPA},{d.NewPA},{d.Delta},{p.SeasonMinutes},{p.AverageRating:F2},{d.EffectiveFacilityRating:F1},\"{d.Reason}\""));
+        }
+        catch (Exception ex)
+        {
+            Plugin.Log.LogWarning($"[DynamicPotential] Failed to write audit CSV: {ex.Message}");
+        }
+    }
+
+    // =========================================================================
+    // HELPERS
+    // =========================================================================
+
+    private static string CleanPersonName(string raw, int fallbackIdx)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+            return $"Player#{fallbackIdx}";
+
+        string cleaned = Regex.Replace(raw, @"[\x00-\x1F]+", " ");
+        cleaned = Regex.Replace(cleaned, @"(?<![A-Za-z0-9+/])[A-Za-z0-9+/]{24,}={0,2}(?![A-Za-z0-9+/=])", " ");
+        cleaned = Regex.Replace(cleaned, @"^\s*=+\s*", "");
+        cleaned = Regex.Replace(cleaned, @"\s{2,}", " ").Trim();
+        return string.IsNullOrEmpty(cleaned) ? $"Player#{fallbackIdx}" : cleaned;
+    }
+
+    private static string ExtractPackedDateOrHash(string raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return "";
+        var m = Regex.Match(raw, @"Data1\s*=\s*(-?\d+)");
+        if (m.Success) return m.Groups[1].Value;
+        if (long.TryParse(raw.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out long v))
+            return v.ToString(CultureInfo.InvariantCulture);
+        return "";
+    }
+
+    private static int ReadDbRecordIndex(TypedValue? tv)
+    {
+        if (tv == null || tv.IsNull) return -1;
+        try
+        {
+            var rec = tv.Get()?.TryCast<DatabaseRecordReference>();
+            if (rec != null && rec.Index >= 0) return rec.Index;
+        }
+        catch { }
+        return -1;
+    }
+
+    private static float ComputeEffectiveRating(int clubApps, float clubRtg, int loanApps, float loanRtg)
+    {
+        if (clubApps > 0 && clubRtg > 0f && loanApps > 0 && loanRtg > 0f)
+            return (clubApps * clubRtg + loanApps * loanRtg) / (clubApps + loanApps);
+        if (loanApps > 0 && loanRtg > 0f)
+            return loanRtg;
+        return clubRtg;
+    }
+
+    private static float NormalizeRating(float r)
+    {
+        if (r <= 0f) return 0f;
+        if (r > 20f) return r / 100f;
+        return r;
+    }
+
+    private static bool TryDecodeGameDate(TypedValue? tv, out System.DateTime result)
+    {
+        result = default;
+        string s = ReadString(tv);
+        if (string.IsNullOrEmpty(s))
+            return false;
+
+        long raw;
+        if (!long.TryParse(s.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out raw))
+        {
+            var m = Regex.Match(s, @"Data1\s*=\s*(-?\d+)");
+            if (!m.Success || !long.TryParse(m.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out raw))
+                return false;
+        }
+
+        uint packed = unchecked((uint)raw);
+        int year = (int)(packed >> 17);
+        int dayOfYear = (int)((packed >> 8) & 0x1FF);
+        if (year < 1900 || year > 2500 || dayOfYear < 1 || dayOfYear > 366)
+            return false;
+
+        try
+        {
+            result = new System.DateTime(year, 1, 1).AddDays(dayOfYear - 1);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static string ReadString(TypedValue? tv)
+    {
+        if (tv == null || tv.IsNull) return "";
+        try { return tv.AsString() ?? ""; } catch { return ""; }
+    }
+
+    private static int ReadInt(TypedValue? tv)
+    {
+        string s = ReadString(tv);
+        if (string.IsNullOrEmpty(s)) return 0;
+        if (int.TryParse(s, NumberStyles.Integer, CultureInfo.InvariantCulture, out int v)) return v;
+        if (float.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out float f)) return (int)Math.Round(f);
+        return 0;
+    }
+
+    private static float ReadFloat(TypedValue? tv)
+    {
+        string s = ReadString(tv).Replace(',', '.');
+        if (string.IsNullOrEmpty(s)) return 0f;
+        return float.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out float f) ? f : 0f;
+    }
+
+    private static bool ReadBool(TypedValue? tv)
+    {
+        string s = ReadString(tv);
+        if (string.IsNullOrEmpty(s)) return false;
+        if (bool.TryParse(s, out bool b)) return b;
+        return s == "1";
+    }
+
+    private static int ParseDurationDays(TypedValue? tv)
+    {
+        string s = ReadString(tv).Trim().ToLowerInvariant();
+        if (string.IsNullOrEmpty(s)) return 0;
+        if (int.TryParse(s, NumberStyles.Integer, CultureInfo.InvariantCulture, out int exactDays))
+            return Math.Max(0, exactDays);
+
+        var m = Regex.Match(s, @"(\d+)");
+        if (!m.Success || !int.TryParse(m.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int num))
+            return 0;
+
+        if (s.Contains("month") || s.Contains("mes") || s.Contains("mês"))
+            return num * 30;
+        if (s.Contains("week") || s.Contains("sem"))
+            return num * 7;
+        return num;
+    }
+}
