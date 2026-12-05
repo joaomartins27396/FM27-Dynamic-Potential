@@ -1,5 +1,6 @@
 using System.Globalization;
 using Il2CppInterop.Runtime;
+using Il2CppInterop.Runtime.Attributes;
 using UnityEngine;
 using UnityEngine.InputSystem;
 
@@ -300,6 +301,7 @@ internal sealed class StaffReportOverlay : MonoBehaviour
             _styleSubtitle!);
     }
 
+    [HideFromIl2Cpp]
     private void DrawReportCard(Rect rect, StaffReportEntry e, bool showDebug)
     {
         GUI.DrawTexture(rect, _texCardBg!);
@@ -344,6 +346,7 @@ internal sealed class StaffReportOverlay : MonoBehaviour
         }
     }
 
+    [HideFromIl2Cpp]
     private void RebuildCycleOptions(List<StaffReportEntry> entries)
     {
         _cycleOptions.Clear();

@@ -289,8 +289,8 @@ internal sealed class InteropBridge
             };
             _keyListeners[_humanClubNameKey.m_key] = tv =>
             {
-                string n = ReadString(tv).Trim();
-                if (!string.IsNullOrEmpty(n))
+                string n = CleanPersonName(ReadString(tv), 0);
+                if (!string.IsNullOrEmpty(n) && !n.StartsWith("Player#", StringComparison.Ordinal))
                 {
                     _humanClubName = n;
                     Plugin.ReportStore.ClubName = n;
@@ -583,8 +583,8 @@ internal sealed class InteropBridge
         if (clubIdx >= 0)
             _humanClubDbIndex = clubIdx;
 
-        string clubName = ReadString(_bindings.Get(ref _humanClubNameKey)).Trim();
-        if (!string.IsNullOrEmpty(clubName))
+        string clubName = CleanPersonName(ReadString(_bindings.Get(ref _humanClubNameKey)), 0);
+        if (!string.IsNullOrEmpty(clubName) && !clubName.StartsWith("Player#", StringComparison.Ordinal))
             _humanClubName = clubName;
 
         string staffName = CleanPersonName(ReadString(_bindings.Get(ref _humanAssistantNameKey)), 0);
