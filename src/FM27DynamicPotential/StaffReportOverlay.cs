@@ -16,9 +16,10 @@ internal sealed class StaffReportOverlay : MonoBehaviour
     private Rect _windowRect = new(0f, 0f, 780f, 580f);
     private bool _windowRectInitialized;
 
-    // Drag state
+    // Drag & click-outside swallow state
     private bool _isDragging;
     private Vector2 _dragOffset;
+    private bool _swallowUntilRelease;
 
     // Toast notification state
     private int _toastNewCount;
@@ -131,11 +132,10 @@ internal sealed class StaffReportOverlay : MonoBehaviour
 
         try
         {
-            if (_isDragging) return true;
+            if (_isDragging || _swallowUntilRelease) return true;
+            if (_windowOpen) return true;
             Vector2 mouseGui = GetGuiMousePosition();
-            if (_windowOpen && _windowRectInitialized && _windowRect.Contains(mouseGui))
-                return true;
-            if (!_windowOpen && _toastNewCount > 0 && _toastRect.width > 0f && _toastRect.Contains(mouseGui))
+            if (_toastNewCount > 0 && _toastRect.width > 0f && _toastRect.Contains(mouseGui))
                 return true;
         }
         catch { }
@@ -207,6 +207,9 @@ internal sealed class StaffReportOverlay : MonoBehaviour
         bool clicked = mouse.leftButton.wasPressedThisFrame;
         bool held = mouse.leftButton.isPressed;
 
+        if (_swallowUntilRelease && !held)
+            _swallowUntilRelease = false;
+
         if (_isDragging)
         {
             if (held)
@@ -231,6 +234,14 @@ internal sealed class StaffReportOverlay : MonoBehaviour
             }
 
             if (!clicked) return;
+
+            if (!_windowRect.Contains(mouseGui))
+            {
+                _windowOpen = false;
+                _isDragging = false;
+                _swallowUntilRelease = true;
+                return;
+            }
 
             if (_closeBtnRect.Contains(mouseGui))
             {

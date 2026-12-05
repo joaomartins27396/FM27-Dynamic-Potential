@@ -418,12 +418,19 @@ internal static class DynamicPotentialEvaluator
         if (p.Age <= maxGrowthAge && p.PA < 200 && p.AverageRating > 0.1f && meetsGrowthRating)
         {
             string rtg = p.AverageRating.ToString("F2", System.Globalization.CultureInfo.InvariantCulture);
-            if (p.SeasonMinutes >= cfg.MinSeasonMinutesForGrowth.Value &&
-                deltaMinutes >= cfg.MinCycleDeltaMinutesForGrowth.Value)
+            if (p.SeasonMinutes >= cfg.MinSeasonMinutesForGrowth.Value)
             {
                 status = RadarStatus.TrendingUp;
-                tag = meetsIronman && p.AverageRating < cfg.MinRatingNearCeiling.Value ? "Ironman" : "On Track";
-                summary = $"Performing strongly ({rtg} avg, {p.SeasonMinutes} mins). Well positioned for a potential boost at the next evaluation.";
+                if (deltaMinutes >= cfg.MinCycleDeltaMinutesForGrowth.Value)
+                {
+                    tag = meetsIronman && p.AverageRating < cfg.MinRatingNearCeiling.Value ? "Ironman" : "On Track";
+                    summary = $"Performing strongly ({rtg} avg, {p.SeasonMinutes} mins). Well positioned for a potential boost at the next evaluation.";
+                }
+                else
+                {
+                    tag = "In Window";
+                    summary = $"Strong season sample ({rtg} avg, {p.SeasonMinutes} mins). Keep playing regularly through this cycle to remain eligible for a boost.";
+                }
                 return true;
             }
 
@@ -431,7 +438,7 @@ internal static class DynamicPotentialEvaluator
             {
                 status = RadarStatus.NeedsMinutes;
                 tag = "Needs Minutes";
-                summary = $"Impressing when selected ({rtg} avg, {p.SeasonMinutes} mins), but needs more game time to unlock a potential increase.";
+                summary = $"Impressing when selected ({rtg} avg, {p.SeasonMinutes} mins), but needs more game time to reach the season minimum.";
                 return true;
             }
         }

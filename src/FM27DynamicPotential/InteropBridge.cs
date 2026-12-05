@@ -563,7 +563,7 @@ internal sealed class InteropBridge
 
         _state.LoadForSave(_currentSaveName);
         RefreshHumanClubInfo();
-        Plugin.ReportStore.LoadForSave(_currentSaveName);
+        Plugin.ReportStore.LoadForSave(_state.SaveKey);
 
         var dateTv = _bindings.Get(ref _currentGameDateKey);
         if (TryDecodeGameDate(dateTv, out var gameDate))
