@@ -8,6 +8,7 @@ using HarmonyLib;
 using SI.Bindable;
 using SI.Bindable.Reference.Core;
 using SI.Core;
+using UnityEngine.UIElements;
 
 namespace FM27DynamicPotential;
 
@@ -137,6 +138,22 @@ internal static class InteropHooks
             Plugin.Log.LogInfo("InteropDataHandler captured.");
         }
     }
+
+    [HarmonyPatch(typeof(PanelEventHandler), nameof(PanelEventHandler.OnPointerDown))]
+    [HarmonyPrefix]
+    private static bool BlockUnderlyingPointerDown() => Plugin.Overlay == null || !Plugin.Overlay.IsPointerOverOverlay();
+
+    [HarmonyPatch(typeof(PanelEventHandler), nameof(PanelEventHandler.OnPointerUp))]
+    [HarmonyPrefix]
+    private static bool BlockUnderlyingPointerUp() => Plugin.Overlay == null || !Plugin.Overlay.IsPointerOverOverlay();
+
+    [HarmonyPatch(typeof(PanelEventHandler), nameof(PanelEventHandler.OnPointerClick))]
+    [HarmonyPrefix]
+    private static bool BlockUnderlyingPointerClick() => Plugin.Overlay == null || !Plugin.Overlay.IsPointerOverOverlay();
+
+    [HarmonyPatch(typeof(PanelEventHandler), nameof(PanelEventHandler.OnScroll))]
+    [HarmonyPrefix]
+    private static bool BlockUnderlyingScroll() => Plugin.Overlay == null || !Plugin.Overlay.IsPointerOverOverlay();
 
     [HarmonyPatch(typeof(Bindings), nameof(Bindings.SetInternal))]
     [HarmonyPostfix]

@@ -124,6 +124,25 @@ internal sealed class StaffReportOverlay : MonoBehaviour
         }
     }
 
+    public bool IsPointerOverOverlay()
+    {
+        if (!Plugin.ModCfg.EnableMod.Value || !Plugin.ModCfg.EnableStaffReports.Value)
+            return false;
+
+        try
+        {
+            if (_isDragging) return true;
+            Vector2 mouseGui = GetGuiMousePosition();
+            if (_windowOpen && _windowRectInitialized && _windowRect.Contains(mouseGui))
+                return true;
+            if (!_windowOpen && _toastNewCount > 0 && _toastRect.width > 0f && _toastRect.Contains(mouseGui))
+                return true;
+        }
+        catch { }
+
+        return false;
+    }
+
     public void Update()
     {
         if (!Plugin.ModCfg.EnableMod.Value || !Plugin.ModCfg.EnableStaffReports.Value)
