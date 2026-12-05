@@ -45,6 +45,16 @@ internal sealed class ModConfig
     public ConfigEntry<float> FacilitiesGrowthImpact { get; }
     public ConfigEntry<float> FacilitiesDecayProtection { get; }
 
+    // In-Game Staff Reports
+    public ConfigEntry<bool> EnableStaffReports { get; }
+    public ConfigEntry<bool> ShowInGameNotification { get; }
+    public ConfigEntry<string> ReportToggleKey { get; }
+    public ConfigEntry<bool> ShowExactNumbersInReport { get; }
+    public ConfigEntry<bool> IncludeLoanedOutPlayers { get; }
+    public ConfigEntry<bool> IncludeLoanedInPlayers { get; }
+    public ConfigEntry<int> NotificationDurationSeconds { get; }
+    public ConfigEntry<bool> WriteStaffReportTextFile { get; }
+
     // Safety
     public ConfigEntry<bool> AllowDecayBelowCA { get; }
 
@@ -113,6 +123,23 @@ internal sealed class ModConfig
             "Weight of club facilities on PA growth (1.0 = default: 0.78x..1.25x).");
         FacilitiesDecayProtection = cfg.Bind("Facilities", "FacilitiesDecayProtection", 1.0f,
             "Weight of club facilities protection against PA decay (1.0 = default: up to -42% risk/loss at level 20 clubs).");
+
+        EnableStaffReports = cfg.Bind("Reports", "EnableStaffReports", true,
+            "Enables in-game Staff Development Reports for players at your managed club.");
+        ShowInGameNotification = cfg.Bind("Reports", "ShowInGameNotification", true,
+            "Displays a discreet on-screen notification badge when new club reports arrive after an evaluation cycle.");
+        ReportToggleKey = cfg.Bind("Reports", "ReportToggleKey", "F9",
+            "Keyboard shortcut to open or close the in-game Staff Development Report panel.");
+        ShowExactNumbersInReport = cfg.Bind("Reports", "ShowExactNumbersInReport", false,
+            "If true, includes exact OldPA -> NewPA values in the report (false preserves FM fog-of-war).");
+        IncludeLoanedOutPlayers = cfg.Bind("Reports", "IncludeLoanedOutPlayers", true,
+            "Includes your club's players currently out on loan in the Staff Development Report.");
+        IncludeLoanedInPlayers = cfg.Bind("Reports", "IncludeLoanedInPlayers", true,
+            "Includes players currently loaned in to your club in the Staff Development Report.");
+        NotificationDurationSeconds = cfg.Bind("Reports", "NotificationDurationSeconds", 15,
+            "Seconds the notification badge stays visible before auto-hiding (0 = stay visible until dismissed).");
+        WriteStaffReportTextFile = cfg.Bind("Reports", "WriteStaffReportTextFile", false,
+            "Also exports a human-readable text summary of your club's reports to BepInEx/FM27DynamicPotential_StaffReport.txt.");
 
         AllowDecayBelowCA = cfg.Bind("Safety", "AllowDecayBelowCA", false,
             "Never allow PA < CA when false (strongly recommended to prevent artificial regression in FM's engine).");

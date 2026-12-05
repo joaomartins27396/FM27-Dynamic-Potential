@@ -127,6 +127,7 @@ internal sealed class InteropBridge
         public int UniqueId;
         public int Age;
         public int ClubIndex;
+        public int LoanClubIndex;
         public int TrainingClubIndex;
         public string ClubKey = "";
         public string DivisionKey = "";
@@ -155,6 +156,18 @@ internal sealed class InteropBridge
     private Bindings.Key _dateCreatedKey;
     private Bindings.Key _estimatedPlayersKey;
     private Bindings.Key _currentGameDateKey;
+    private Bindings.Key _humanClubTeamKey;
+    private Bindings.Key _humanClubKey;
+    private Bindings.Key _humanClubNameKey;
+    private Bindings.Key _humanAssistantKey;
+    private Bindings.Key _humanAssistantNameKey;
+    private Bindings.Key _humanManagerFallbackKey;
+    private Bindings.Key _humanManagerClubFallbackKey;
+
+    private int _humanClubDbIndex = -1;
+    private string _humanClubName = "Your Club";
+    private string _assistantManagerName = "Coaching Staff";
+    private readonly List<StaffReportEntry> _cycleReportBuffer = new();
 
     private readonly PreFilterSlot[] _preSlots = new PreFilterSlot[PreFilterSlotCount];
     private readonly ClubSlot[] _clubSlots = new ClubSlot[ClubSlotCount];
@@ -251,6 +264,46 @@ internal sealed class InteropBridge
             {
                 int est = ReadInt(tv);
                 if (est > 0) _estimatedPlayerCount = est;
+            };
+
+            _humanClubTeamKey = BindChildProperty(ref _gameNodeKey, "GameCurrentManagerClubTeam", owner);
+            _humanClubKey = BindChildProperty(ref _humanClubTeamKey, "Club", owner);
+            _humanClubNameKey = BindChildProperty(ref _humanClubTeamKey, "Name", owner);
+            _humanAssistantKey = BindChildProperty(ref _humanClubTeamKey, "AssistantManagerOrBestCoach", owner);
+            _humanAssistantNameKey = BindChildProperty(ref _humanAssistantKey, "Name", owner);
+            _humanManagerFallbackKey = BindChildProperty(ref _gameNodeKey, "GameCurrentManager", owner);
+            _humanManagerClubFallbackKey = BindChildProperty(ref _humanManagerFallbackKey, "Club", owner);
+
+            _keyListeners[_humanClubKey.m_key] = tv =>
+            {
+                int idx = ReadDbRecordIndex(tv);
+                if (idx >= 0) _humanClubDbIndex = idx;
+            };
+            _keyListeners[_humanManagerClubFallbackKey.m_key] = tv =>
+            {
+                if (_humanClubDbIndex < 0)
+                {
+                    int idx = ReadDbRecordIndex(tv);
+                    if (idx >= 0) _humanClubDbIndex = idx;
+                }
+            };
+            _keyListeners[_humanClubNameKey.m_key] = tv =>
+            {
+                string n = ReadString(tv).Trim();
+                if (!string.IsNullOrEmpty(n))
+                {
+                    _humanClubName = n;
+                    Plugin.ReportStore.ClubName = n;
+                }
+            };
+            _keyListeners[_humanAssistantNameKey.m_key] = tv =>
+            {
+                string n = CleanPersonName(ReadString(tv), 0);
+                if (!string.IsNullOrEmpty(n) && !n.StartsWith("Player#", StringComparison.Ordinal))
+                {
+                    _assistantManagerName = n;
+                    Plugin.ReportStore.AssistantName = n;
+                }
             };
 
             // 2. Validar propriedades detalhadas de PersonReference sem ContextID externo
@@ -402,6 +455,8 @@ internal sealed class InteropBridge
         _pendingClubIndices.Clear();
         _clubFacilitiesCache.Clear();
         _candidateQueue.Clear();
+        _cycleReportBuffer.Clear();
+        RefreshHumanClubInfo();
         _cachedPlayerDbIndices.Clear();
         _highWaterDbIndex = 0;
         _hasPlayerCache = false;
@@ -500,6 +555,8 @@ internal sealed class InteropBridge
             _currentSaveName = !string.IsNullOrEmpty(createdSuffix) ? $"save_{createdSuffix}" : "career";
 
         _state.LoadForSave(_currentSaveName);
+        RefreshHumanClubInfo();
+        Plugin.ReportStore.LoadForSave(_currentSaveName);
 
         var dateTv = _bindings.Get(ref _currentGameDateKey);
         if (TryDecodeGameDate(dateTv, out var gameDate))
@@ -513,7 +570,29 @@ internal sealed class InteropBridge
             }
         }
 
-        Plugin.Log.LogInfo($"[DynamicPotential] Save '{_state.SaveKey}' initialized | Date={_currentDateStr} | EstimatedPlayers={_estimatedPlayerCount} | LastEvalDay={_state.LastEvaluationTotalDays} | Cycles={_state.EvaluationCycleCount}");
+        Plugin.Log.LogInfo($"[DynamicPotential] Save '{_state.SaveKey}' initialized | Date={_currentDateStr} | EstimatedPlayers={_estimatedPlayerCount} | LastEvalDay={_state.LastEvaluationTotalDays} | Cycles={_state.EvaluationCycleCount} | HumanClub='{_humanClubName}' (DbIdx={_humanClubDbIndex}) | Staff='{_assistantManagerName}'");
+    }
+
+    private void RefreshHumanClubInfo()
+    {
+        if (_bindings == null) return;
+
+        int clubIdx = ReadDbRecordIndex(_bindings.Get(ref _humanClubKey));
+        if (clubIdx < 0)
+            clubIdx = ReadDbRecordIndex(_bindings.Get(ref _humanManagerClubFallbackKey));
+        if (clubIdx >= 0)
+            _humanClubDbIndex = clubIdx;
+
+        string clubName = ReadString(_bindings.Get(ref _humanClubNameKey)).Trim();
+        if (!string.IsNullOrEmpty(clubName))
+            _humanClubName = clubName;
+
+        string staffName = CleanPersonName(ReadString(_bindings.Get(ref _humanAssistantNameKey)), 0);
+        if (!string.IsNullOrEmpty(staffName) && !staffName.StartsWith("Player#", StringComparison.Ordinal))
+            _assistantManagerName = staffName;
+
+        Plugin.ReportStore.ClubName = _humanClubName;
+        Plugin.ReportStore.AssistantName = _assistantManagerName;
     }
 
     private void EvaluateDateAdvance()
@@ -571,6 +650,8 @@ internal sealed class InteropBridge
         _pendingClubIndices.Clear();
         _clubFacilitiesCache.Clear();
         _candidateQueue.Clear();
+        _cycleReportBuffer.Clear();
+        RefreshHumanClubInfo();
 
         _scannedPersons = 0;
         _evaluatedPlayers = 0;
@@ -758,6 +839,7 @@ internal sealed class InteropBridge
             UniqueId = uid != 0 ? uid : (1_000_000_000 + slot.DbIndex),
             Age = age,
             ClubIndex = clubIdx,
+            LoanClubIndex = loanClubIdx,
             TrainingClubIndex = loanClubIdx >= 0 ? loanClubIdx : clubIdx,
             ClubKey = clubKey,
             DivisionKey = divKey,
@@ -1059,8 +1141,15 @@ internal sealed class InteropBridge
         {
             _phase = ScanPhase.Idle;
             _state.Save();
+
+            if (_cfg.EnableStaffReports.Value && _cycleReportBuffer.Count > 0)
+            {
+                Plugin.ReportStore.AddCycleEntries(_cycleReportBuffer, _cfg.WriteStaffReportTextFile.Value);
+                Plugin.Overlay?.NotifyNewReports(_cycleReportBuffer.Count);
+            }
+
             _cycleStopwatch.Stop();
-            Plugin.Log.LogInfo($"[DynamicPotential] <<< Cycle #{_state.EvaluationCycleCount} completed in {_cycleStopwatch.Elapsed.TotalSeconds:F2}s ({_currentDateStr}): evaluated={_evaluatedPlayers}, grown={_grownPlayers}, decayed={_decayedPlayers}.");
+            Plugin.Log.LogInfo($"[DynamicPotential] <<< Cycle #{_state.EvaluationCycleCount} completed in {_cycleStopwatch.Elapsed.TotalSeconds:F2}s ({_currentDateStr}): evaluated={_evaluatedPlayers}, grown={_grownPlayers}, decayed={_decayedPlayers}, clubReports={_cycleReportBuffer.Count}.");
         }
     }
 
@@ -1136,7 +1225,59 @@ internal sealed class InteropBridge
             if (decision.Delta > 0) _grownPlayers++;
             else _decayedPlayers++;
 
+            if (_cfg.EnableStaffReports.Value && TryMatchHumanClubRelation(r, out var relation))
+            {
+                float effectiveFac = snap.Age <= 19 && snap.YouthFacilityRating > 0
+                    ? (snap.TrainingFacilityRating + snap.YouthFacilityRating) * 0.5f
+                    : snap.TrainingFacilityRating;
+
+                _cycleReportBuffer.Add(StaffReportStore.BuildReportEntry(
+                    _currentDateStr,
+                    _state.EvaluationCycleCount,
+                    snap.UniqueId,
+                    snap.Name,
+                    snap.Age,
+                    relation,
+                    snap.CA,
+                    decision.OldPA,
+                    decision.NewPA,
+                    snap.AverageRating,
+                    snap.SeasonMinutes,
+                    snap.DaysMissedThisSeason,
+                    effectiveFac,
+                    decision.Reason,
+                    _assistantManagerName));
+            }
+
             RecordAuditChange(in snap, in decision);
+            return true;
+        }
+
+        return false;
+    }
+
+    private bool TryMatchHumanClubRelation(Stage1Record r, out PlayerClubRelation relation)
+    {
+        relation = PlayerClubRelation.Squad;
+        if (_humanClubDbIndex < 0) return false;
+
+        if (r.ClubIndex == _humanClubDbIndex)
+        {
+            if (r.LoanClubIndex >= 0 && r.LoanClubIndex != _humanClubDbIndex)
+            {
+                if (!_cfg.IncludeLoanedOutPlayers.Value) return false;
+                relation = PlayerClubRelation.LoanedOut;
+                return true;
+            }
+
+            relation = PlayerClubRelation.Squad;
+            return true;
+        }
+
+        if (r.LoanClubIndex == _humanClubDbIndex)
+        {
+            if (!_cfg.IncludeLoanedInPlayers.Value) return false;
+            relation = PlayerClubRelation.LoanedIn;
             return true;
         }
 

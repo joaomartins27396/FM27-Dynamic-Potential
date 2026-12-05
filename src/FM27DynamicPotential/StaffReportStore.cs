@@ -1,0 +1,391 @@
+using System.Globalization;
+using System.Text;
+
+namespace FM27DynamicPotential;
+
+internal enum PlayerClubRelation
+{
+    Squad = 0,
+    LoanedOut = 1,
+    LoanedIn = 2
+}
+
+internal enum ReportCategory
+{
+    Growth = 0,
+    Concern = 1
+}
+
+internal sealed class StaffReportEntry
+{
+    public string GameDate { get; init; } = "";
+    public int Cycle { get; init; }
+    public int UniqueId { get; init; }
+    public string PlayerName { get; init; } = "";
+    public int Age { get; init; }
+    public PlayerClubRelation Relation { get; init; }
+    public ReportCategory Category { get; init; }
+    public string ReasonKey { get; init; } = "";
+    public string Headline { get; init; } = "";
+    public string Message { get; init; } = "";
+    public int OldPA { get; init; }
+    public int NewPA { get; init; }
+    public int CA { get; init; }
+    public float AvgRating { get; init; }
+    public int SeasonMinutes { get; init; }
+    public float FacilityRating { get; init; }
+    public string AssistantName { get; init; } = "Coaching Staff";
+    public bool IsRead { get; set; }
+}
+
+internal sealed class StaffReportStore
+{
+    private const int MaxStoredEntries = 200;
+
+    private readonly string _bepInExRootPath;
+    private readonly string _stateDir;
+    private readonly List<StaffReportEntry> _entries = new();
+    private readonly object _sync = new();
+
+    public string SaveKey { get; private set; } = "default";
+    public string ClubName { get; set; } = "Your Club";
+    public string AssistantName { get; set; } = "Coaching Staff";
+
+    public StaffReportStore(string bepInExRootPath)
+    {
+        _bepInExRootPath = bepInExRootPath;
+        _stateDir = Path.Combine(bepInExRootPath, "config", "FM27DynamicPotential_State");
+    }
+
+    public int UnreadCount
+    {
+        get
+        {
+            lock (_sync)
+            {
+                int count = 0;
+                for (int i = 0; i < _entries.Count; i++)
+                {
+                    if (!_entries[i].IsRead) count++;
+                }
+                return count;
+            }
+        }
+    }
+
+    public int TotalCount
+    {
+        get
+        {
+            lock (_sync) return _entries.Count;
+        }
+    }
+
+    public List<StaffReportEntry> GetSnapshot()
+    {
+        lock (_sync) return new List<StaffReportEntry>(_entries);
+    }
+
+    public void LoadForSave(string saveKey)
+    {
+        lock (_sync)
+        {
+            SaveKey = string.IsNullOrWhiteSpace(saveKey) ? "default" : saveKey;
+            _entries.Clear();
+
+            try
+            {
+                string path = GetReportFilePath();
+                if (!File.Exists(path)) return;
+
+                foreach (string line in File.ReadAllLines(path, Encoding.UTF8))
+                {
+                    if (string.IsNullOrWhiteSpace(line) || line.StartsWith("#")) continue;
+                    string[] cols = line.Split('\t');
+                    if (cols.Length < 18) continue;
+
+                    if (!int.TryParse(cols[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out int cycle)) continue;
+                    if (!int.TryParse(cols[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out int uid)) continue;
+                    if (!int.TryParse(cols[4], NumberStyles.Integer, CultureInfo.InvariantCulture, out int age)) continue;
+                    if (!Enum.TryParse<PlayerClubRelation>(cols[5], out var relation)) relation = PlayerClubRelation.Squad;
+                    if (!Enum.TryParse<ReportCategory>(cols[6], out var category)) category = ReportCategory.Growth;
+                    if (!int.TryParse(cols[10], NumberStyles.Integer, CultureInfo.InvariantCulture, out int oldPa)) continue;
+                    if (!int.TryParse(cols[11], NumberStyles.Integer, CultureInfo.InvariantCulture, out int newPa)) continue;
+                    if (!int.TryParse(cols[12], NumberStyles.Integer, CultureInfo.InvariantCulture, out int ca)) continue;
+                    if (!float.TryParse(cols[13], NumberStyles.Float, CultureInfo.InvariantCulture, out float avgRtg)) avgRtg = 0f;
+                    if (!int.TryParse(cols[14], NumberStyles.Integer, CultureInfo.InvariantCulture, out int mins)) mins = 0;
+                    if (!float.TryParse(cols[15], NumberStyles.Float, CultureInfo.InvariantCulture, out float facRtg)) facRtg = 10f;
+                    bool isRead = cols[17].Trim() == "1" || cols[17].Trim().Equals("true", StringComparison.OrdinalIgnoreCase);
+
+                    _entries.Add(new StaffReportEntry
+                    {
+                        GameDate = UnescapeField(cols[0]),
+                        Cycle = cycle,
+                        UniqueId = uid,
+                        PlayerName = UnescapeField(cols[3]),
+                        Age = age,
+                        Relation = relation,
+                        Category = category,
+                        ReasonKey = UnescapeField(cols[7]),
+                        Headline = UnescapeField(cols[8]),
+                        Message = UnescapeField(cols[9]),
+                        OldPA = oldPa,
+                        NewPA = newPa,
+                        CA = ca,
+                        AvgRating = avgRtg,
+                        SeasonMinutes = mins,
+                        FacilityRating = facRtg,
+                        AssistantName = UnescapeField(cols[16]),
+                        IsRead = isRead
+                    });
+                }
+
+                if (_entries.Count > 0 && !string.IsNullOrWhiteSpace(_entries[0].AssistantName))
+                    AssistantName = _entries[0].AssistantName;
+            }
+            catch (Exception ex)
+            {
+                Plugin.Log.LogWarning($"[DynamicPotential] Failed to load staff reports: {ex.Message}");
+            }
+        }
+    }
+
+    public void AddCycleEntries(IReadOnlyList<StaffReportEntry> newEntries, bool writeTextFile)
+    {
+        if (newEntries.Count == 0) return;
+
+        lock (_sync)
+        {
+            // Insert newest cycle entries at the front so newest always appear first
+            for (int i = newEntries.Count - 1; i >= 0; i--)
+                _entries.Insert(0, newEntries[i]);
+
+            if (_entries.Count > MaxStoredEntries)
+                _entries.RemoveRange(MaxStoredEntries, _entries.Count - MaxStoredEntries);
+
+            SaveLocked();
+            if (writeTextFile)
+                WriteTextSummaryLocked();
+        }
+    }
+
+    public void MarkAllRead()
+    {
+        lock (_sync)
+        {
+            bool changed = false;
+            for (int i = 0; i < _entries.Count; i++)
+            {
+                if (!_entries[i].IsRead)
+                {
+                    _entries[i].IsRead = true;
+                    changed = true;
+                }
+            }
+            if (changed) SaveLocked();
+        }
+    }
+
+    public static StaffReportEntry BuildReportEntry(
+        string gameDate,
+        int cycle,
+        int uniqueId,
+        string playerName,
+        int age,
+        PlayerClubRelation relation,
+        int ca,
+        int oldPa,
+        int newPa,
+        float avgRating,
+        int seasonMinutes,
+        int injuredDays,
+        float facilityRating,
+        string reason,
+        string assistantName)
+    {
+        int delta = newPa - oldPa;
+        string reasonKey = ExtractReasonKey(reason);
+        ReportCategory category = delta >= 0 ? ReportCategory.Growth : ReportCategory.Concern;
+        string staff = string.IsNullOrWhiteSpace(assistantName) ? "Coaching Staff" : assistantName;
+
+        string relationContext = relation switch
+        {
+            PlayerClubRelation.LoanedOut => " while out on loan",
+            PlayerClubRelation.LoanedIn => " during his loan spell with us",
+            _ => ""
+        };
+
+        var (headline, message) = BuildNarrative(
+            reasonKey, delta, playerName, age, avgRating, seasonMinutes, injuredDays, relationContext);
+
+        return new StaffReportEntry
+        {
+            GameDate = gameDate,
+            Cycle = cycle,
+            UniqueId = uniqueId,
+            PlayerName = playerName,
+            Age = age,
+            Relation = relation,
+            Category = category,
+            ReasonKey = reasonKey,
+            Headline = headline,
+            Message = message,
+            OldPA = oldPa,
+            NewPA = newPa,
+            CA = ca,
+            AvgRating = avgRating,
+            SeasonMinutes = seasonMinutes,
+            FacilityRating = facilityRating,
+            AssistantName = staff,
+            IsRead = false
+        };
+    }
+
+    private static (string Headline, string Message) BuildNarrative(
+        string reasonKey,
+        int delta,
+        string name,
+        int age,
+        float avgRating,
+        int seasonMinutes,
+        int injuredDays,
+        string relationContext)
+    {
+        string rtg = avgRating.ToString("F2", CultureInfo.InvariantCulture);
+
+        return reasonKey switch
+        {
+            "ProdigyU17" => (
+                "Academy Prodigy Surging",
+                $"Your coaching staff believes {name} ({age}) is developing far ahead of schedule{relationContext}. Performances at this level ({rtg} avg over {seasonMinutes} mins) suggest a genuinely higher ceiling than previously projected."
+            ),
+            "Breakout" when delta >= 4 => (
+                "Major Breakthrough",
+                $"Scouts and coaches are raving about {name}'s ({age}) remarkable leap in form{relationContext} ({rtg} avg over {seasonMinutes} mins). His long-term potential appears to have risen significantly."
+            ),
+            "Breakout" => (
+                "Exceeding Expectations",
+                $"{name} ({age}) has consistently impressed in recent matches{relationContext} ({rtg} avg over {seasonMinutes} mins). Staff reports indicate encouraging signs of a higher development ceiling."
+            ),
+            "NearCeiling" => (
+                "Pushing Past Projected Ceiling",
+                $"Despite already approaching his earlier projection, {name}'s ({age}) strong form{relationContext} ({rtg} avg) suggests he still has room to grow further."
+            ),
+            "CatastrophicInjury" or "CatastrophicInjuryU18" => (
+                "Severe Setback to Potential",
+                $"Following a devastating injury spell ({injuredDays} days out), medical and coaching staff fear {name} ({age}) may struggle to reach his original projected ceiling."
+            ),
+            "SevereInjury" => (
+                "Injury Development Concern",
+                $"The medical and coaching staff warn that {name}'s ({age}) prolonged layoff ({injuredDays} days missed) may have slightly curtailed his maximum development ceiling."
+            ),
+            "Inactivity" => (
+                "Stagnation Warning",
+                $"Coaches are concerned that {name}'s ({age}) severe lack of competitive football over the past 6 months is starting to erode his long-term potential. Consider a loan or more minutes."
+            ),
+            "Flop" => (
+                "Form & Trajectory Warning",
+                $"After a difficult run of performances{relationContext} ({rtg} avg across regular minutes), the coaching staff has revised down expectations for {name}'s ({age}) ultimate ceiling."
+            ),
+            _ when delta > 0 => (
+                "Positive Development Trend",
+                $"Your coaching staff reports encouraging development from {name} ({age}){relationContext}, whose overall trajectory appears stronger than earlier estimates."
+            ),
+            _ => (
+                "Development Concern",
+                $"Your coaching staff notes a slight dip in {name}'s ({age}) long-term development outlook{relationContext}."
+            )
+        };
+    }
+
+    private static string ExtractReasonKey(string reason)
+    {
+        if (string.IsNullOrWhiteSpace(reason)) return "Unknown";
+        int idx = reason.IndexOf('(');
+        return idx > 0 ? reason.Substring(0, idx).Trim() : reason.Trim();
+    }
+
+    private string GetReportFilePath() => Path.Combine(_stateDir, $"{SaveKey}.reports.tsv");
+
+    private void SaveLocked()
+    {
+        try
+        {
+            Directory.CreateDirectory(_stateDir);
+            var sb = new StringBuilder();
+            sb.AppendLine("# GameDate\tCycle\tUniqueId\tPlayerName\tAge\tRelation\tCategory\tReasonKey\tHeadline\tMessage\tOldPA\tNewPA\tCA\tAvgRating\tSeasonMinutes\tFacilityRating\tAssistantName\tIsRead");
+
+            foreach (var e in _entries)
+            {
+                sb.Append(EscapeField(e.GameDate)).Append('\t')
+                  .Append(e.Cycle.ToString(CultureInfo.InvariantCulture)).Append('\t')
+                  .Append(e.UniqueId.ToString(CultureInfo.InvariantCulture)).Append('\t')
+                  .Append(EscapeField(e.PlayerName)).Append('\t')
+                  .Append(e.Age.ToString(CultureInfo.InvariantCulture)).Append('\t')
+                  .Append(e.Relation.ToString()).Append('\t')
+                  .Append(e.Category.ToString()).Append('\t')
+                  .Append(EscapeField(e.ReasonKey)).Append('\t')
+                  .Append(EscapeField(e.Headline)).Append('\t')
+                  .Append(EscapeField(e.Message)).Append('\t')
+                  .Append(e.OldPA.ToString(CultureInfo.InvariantCulture)).Append('\t')
+                  .Append(e.NewPA.ToString(CultureInfo.InvariantCulture)).Append('\t')
+                  .Append(e.CA.ToString(CultureInfo.InvariantCulture)).Append('\t')
+                  .Append(e.AvgRating.ToString("F2", CultureInfo.InvariantCulture)).Append('\t')
+                  .Append(e.SeasonMinutes.ToString(CultureInfo.InvariantCulture)).Append('\t')
+                  .Append(e.FacilityRating.ToString("F1", CultureInfo.InvariantCulture)).Append('\t')
+                  .Append(EscapeField(e.AssistantName)).Append('\t')
+                  .Append(e.IsRead ? "1" : "0")
+                  .AppendLine();
+            }
+
+            File.WriteAllText(GetReportFilePath(), sb.ToString(), Encoding.UTF8);
+        }
+        catch (Exception ex)
+        {
+            Plugin.Log.LogWarning($"[DynamicPotential] Failed to save staff reports: {ex.Message}");
+        }
+    }
+
+    private void WriteTextSummaryLocked()
+    {
+        try
+        {
+            string outPath = Path.Combine(_bepInExRootPath, "FM27DynamicPotential_StaffReport.txt");
+            var sb = new StringBuilder();
+            sb.AppendLine($"=== {ClubName} — Staff Development Report ===");
+            sb.AppendLine($"From: {AssistantName}");
+            sb.AppendLine();
+
+            foreach (var e in _entries)
+            {
+                string tag = e.Relation switch
+                {
+                    PlayerClubRelation.LoanedOut => "Loaned Out",
+                    PlayerClubRelation.LoanedIn => "Loaned In",
+                    _ => "Club"
+                };
+                sb.AppendLine($"[{e.GameDate} | Cycle #{e.Cycle}] [{tag}] {e.Headline}: {e.PlayerName} ({e.Age}y)");
+                sb.AppendLine($"  {e.Message}");
+                if (Plugin.ModCfg.ShowExactNumbersInReport.Value)
+                {
+                    int delta = e.NewPA - e.OldPA;
+                    string sign = delta >= 0 ? $"+{delta}" : delta.ToString(CultureInfo.InvariantCulture);
+                    sb.AppendLine($"  [Debug PA: {e.OldPA} -> {e.NewPA} ({sign}) | CA: {e.CA} | Facilities: {e.FacilityRating:F1}]");
+                }
+                sb.AppendLine();
+            }
+
+            File.WriteAllText(outPath, sb.ToString(), Encoding.UTF8);
+        }
+        catch (Exception ex)
+        {
+            Plugin.Log.LogWarning($"[DynamicPotential] Failed to write staff report text file: {ex.Message}");
+        }
+    }
+
+    private static string EscapeField(string? value)
+        => string.IsNullOrEmpty(value) ? "" : value.Replace("\t", " ").Replace("\r", " ").Replace("\n", " ");
+
+    private static string UnescapeField(string? value)
+        => string.IsNullOrEmpty(value) ? "" : value.Trim();
+}

@@ -4,7 +4,7 @@ A **BepInEx 6 (Unity IL2CPP)** plugin for **Football Manager 27** that introduce
 
 ---
 
-## Key Features (`v2.0.0`)
+## Key Features (`v2.1.0`)
 
 - **Performance-Based PA Growth (Ages 16–29)**
   - **Near-Ceiling & Late Bloomers:** Players close to their current potential (`PA - CA <= 15`) who maintain strong form (`AvgRating >= 7.10`) can push past their original ceiling (outfield up to age 27, goalkeepers up to age 29).
@@ -25,6 +25,11 @@ A **BepInEx 6 (Unity IL2CPP)** plugin for **Football Manager 27** that introduce
 - **Fast Two-Stage Scanning & Full Auditability**
   - Lightweight pre-filter with player index caching across cycles (`~8–10s` after the initial scan; instant day-to-day progression between cycles).
   - Exports every PA change to `BepInEx/FM27DynamicPotential_Audit.csv` and persists per-save history in `BepInEx/config/FM27DynamicPotential_State/`.
+- **In-Game Staff Development Reports (`v2.1.0`)**
+  - Resolves your managed club and Assistant Manager / Best Coach automatically (`GameCurrentManagerClubTeam`), filtering reports strictly to **your own club's players** (First Team, Reserves/B, Youth, plus configurable Loaned Out and Loaned In players).
+  - **Fog-of-War Friendly:** Displays qualitative coaching/scouting assessments without spoiling raw PA numbers by default (`ShowExactNumbersInReport = false`).
+  - **Discreet Overlay & Notification:** Shows a non-intrusive top-right badge when new updates arrive and opens a draggable, scrollable report window via **`F9`** (with `All / Growth / Concerns` and cycle filters).
+  - **Sidecar Persistence:** Saves club report history per save in `BepInEx/config/FM27DynamicPotential_State/<SaveKey>.reports.tsv` (and optional `.txt` export).
 
 ---
 
@@ -65,6 +70,7 @@ All thresholds, probabilities, multipliers, and toggles can be customized in `Be
 | `[Decay]` | `MinAgeForInactivityDecay`, `MaxAgeForInactivityDecay`, `MinMinutesPer6Months`, `ProtectedSubMinRating`, `EnableFlopDecay`, `SevereInjuryDays`, `CatastrophicInjuryDays`, `MaxPADecayPerCycle` |
 | `[Protections]` | `GoalkeepersImmuneToDecay`, `AllowMinimalUnloadedInternationalBuff` |
 | `[Facilities]` | `EnableFacilitiesModifier`, `FacilitiesGrowthImpact`, `FacilitiesDecayProtection` |
+| `[Reports]` | `EnableStaffReports`, `ShowInGameNotification`, `ReportToggleKey` (`F9`), `ShowExactNumbersInReport` (`false`), `IncludeLoanedOutPlayers`, `IncludeLoanedInPlayers`, `NotificationDurationSeconds`, `WriteStaffReportTextFile` |
 | `[Safety]` | `AllowDecayBelowCA` (default `false`) |
 
 ---
