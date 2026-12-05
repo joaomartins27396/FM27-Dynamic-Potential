@@ -16,6 +16,33 @@ internal enum ReportCategory
     Concern = 1
 }
 
+internal enum RadarStatus
+{
+    TrendingUp = 0,
+    NeedsMinutes = 1,
+    StagnationRisk = 2,
+    FormRisk = 3,
+    InjuryRisk = 4
+}
+
+internal sealed class ClubRadarEntry
+{
+    public int UniqueId { get; init; }
+    public string PlayerName { get; init; } = "";
+    public int Age { get; init; }
+    public PlayerClubRelation Relation { get; init; }
+    public RadarStatus Status { get; init; }
+    public bool IsPositive => Status == RadarStatus.TrendingUp || Status == RadarStatus.NeedsMinutes;
+    public string Tag { get; init; } = "";
+    public string Summary { get; init; } = "";
+    public float AvgRating { get; init; }
+    public int SeasonMinutes { get; init; }
+    public int DeltaMinutes { get; init; }
+    public int DaysMissed { get; init; }
+    public int CA { get; init; }
+    public int PA { get; init; }
+}
+
 internal sealed class StaffReportEntry
 {
     public string GameDate { get; init; } = "";
@@ -45,11 +72,13 @@ internal sealed class StaffReportStore
     private readonly string _bepInExRootPath;
     private readonly string _stateDir;
     private readonly List<StaffReportEntry> _entries = new();
+    private readonly List<ClubRadarEntry> _radarEntries = new();
     private readonly object _sync = new();
 
     public string SaveKey { get; private set; } = "default";
     public string ClubName { get; set; } = "Your Club";
     public string AssistantName { get; set; } = "Coaching Staff";
+    public string RadarUpdatedDate { get; private set; } = "";
 
     public StaffReportStore(string bepInExRootPath)
     {
@@ -86,67 +115,104 @@ internal sealed class StaffReportStore
         lock (_sync) return new List<StaffReportEntry>(_entries);
     }
 
+    public int RadarCount
+    {
+        get
+        {
+            lock (_sync) return _radarEntries.Count;
+        }
+    }
+
+    public List<ClubRadarEntry> GetRadarSnapshot()
+    {
+        lock (_sync) return new List<ClubRadarEntry>(_radarEntries);
+    }
+
+    public void SetRadarSnapshot(string gameDate, IReadOnlyList<ClubRadarEntry> entries)
+    {
+        lock (_sync)
+        {
+            RadarUpdatedDate = gameDate ?? "";
+            _radarEntries.Clear();
+            _radarEntries.AddRange(entries);
+            _radarEntries.Sort((a, b) =>
+            {
+                int cmp = a.Status.CompareTo(b.Status);
+                if (cmp != 0) return cmp;
+                cmp = b.AvgRating.CompareTo(a.AvgRating);
+                if (cmp != 0) return cmp;
+                return b.SeasonMinutes.CompareTo(a.SeasonMinutes);
+            });
+            SaveRadarLocked();
+        }
+    }
+
     public void LoadForSave(string saveKey)
     {
         lock (_sync)
         {
             SaveKey = string.IsNullOrWhiteSpace(saveKey) ? "default" : saveKey;
             _entries.Clear();
+            _radarEntries.Clear();
+            RadarUpdatedDate = "";
 
             try
             {
                 string path = GetReportFilePath();
-                if (!File.Exists(path)) return;
-
-                foreach (string line in File.ReadAllLines(path, Encoding.UTF8))
+                if (File.Exists(path))
                 {
-                    if (string.IsNullOrWhiteSpace(line) || line.StartsWith("#")) continue;
-                    string[] cols = line.Split('\t');
-                    if (cols.Length < 18) continue;
-
-                    if (!int.TryParse(cols[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out int cycle)) continue;
-                    if (!int.TryParse(cols[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out int uid)) continue;
-                    if (!int.TryParse(cols[4], NumberStyles.Integer, CultureInfo.InvariantCulture, out int age)) continue;
-                    if (!Enum.TryParse<PlayerClubRelation>(cols[5], out var relation)) relation = PlayerClubRelation.Squad;
-                    if (!Enum.TryParse<ReportCategory>(cols[6], out var category)) category = ReportCategory.Growth;
-                    if (!int.TryParse(cols[10], NumberStyles.Integer, CultureInfo.InvariantCulture, out int oldPa)) continue;
-                    if (!int.TryParse(cols[11], NumberStyles.Integer, CultureInfo.InvariantCulture, out int newPa)) continue;
-                    if (!int.TryParse(cols[12], NumberStyles.Integer, CultureInfo.InvariantCulture, out int ca)) continue;
-                    if (!float.TryParse(cols[13], NumberStyles.Float, CultureInfo.InvariantCulture, out float avgRtg)) avgRtg = 0f;
-                    if (!int.TryParse(cols[14], NumberStyles.Integer, CultureInfo.InvariantCulture, out int mins)) mins = 0;
-                    if (!float.TryParse(cols[15], NumberStyles.Float, CultureInfo.InvariantCulture, out float facRtg)) facRtg = 10f;
-                    bool isRead = cols[17].Trim() == "1" || cols[17].Trim().Equals("true", StringComparison.OrdinalIgnoreCase);
-
-                    _entries.Add(new StaffReportEntry
+                    foreach (string line in File.ReadAllLines(path, Encoding.UTF8))
                     {
-                        GameDate = UnescapeField(cols[0]),
-                        Cycle = cycle,
-                        UniqueId = uid,
-                        PlayerName = UnescapeField(cols[3]),
-                        Age = age,
-                        Relation = relation,
-                        Category = category,
-                        ReasonKey = UnescapeField(cols[7]),
-                        Headline = UnescapeField(cols[8]),
-                        Message = UnescapeField(cols[9]),
-                        OldPA = oldPa,
-                        NewPA = newPa,
-                        CA = ca,
-                        AvgRating = avgRtg,
-                        SeasonMinutes = mins,
-                        FacilityRating = facRtg,
-                        AssistantName = UnescapeField(cols[16]),
-                        IsRead = isRead
-                    });
-                }
+                        if (string.IsNullOrWhiteSpace(line) || line.StartsWith("#")) continue;
+                        string[] cols = line.Split('\t');
+                        if (cols.Length < 18) continue;
 
-                if (_entries.Count > 0 && !string.IsNullOrWhiteSpace(_entries[0].AssistantName))
-                    AssistantName = _entries[0].AssistantName;
+                        if (!int.TryParse(cols[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out int cycle)) continue;
+                        if (!int.TryParse(cols[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out int uid)) continue;
+                        if (!int.TryParse(cols[4], NumberStyles.Integer, CultureInfo.InvariantCulture, out int age)) continue;
+                        if (!Enum.TryParse<PlayerClubRelation>(cols[5], out var relation)) relation = PlayerClubRelation.Squad;
+                        if (!Enum.TryParse<ReportCategory>(cols[6], out var category)) category = ReportCategory.Growth;
+                        if (!int.TryParse(cols[10], NumberStyles.Integer, CultureInfo.InvariantCulture, out int oldPa)) continue;
+                        if (!int.TryParse(cols[11], NumberStyles.Integer, CultureInfo.InvariantCulture, out int newPa)) continue;
+                        if (!int.TryParse(cols[12], NumberStyles.Integer, CultureInfo.InvariantCulture, out int ca)) continue;
+                        if (!float.TryParse(cols[13], NumberStyles.Float, CultureInfo.InvariantCulture, out float avgRtg)) avgRtg = 0f;
+                        if (!int.TryParse(cols[14], NumberStyles.Integer, CultureInfo.InvariantCulture, out int mins)) mins = 0;
+                        if (!float.TryParse(cols[15], NumberStyles.Float, CultureInfo.InvariantCulture, out float facRtg)) facRtg = 10f;
+                        bool isRead = cols[17].Trim() == "1" || cols[17].Trim().Equals("true", StringComparison.OrdinalIgnoreCase);
+
+                        _entries.Add(new StaffReportEntry
+                        {
+                            GameDate = UnescapeField(cols[0]),
+                            Cycle = cycle,
+                            UniqueId = uid,
+                            PlayerName = UnescapeField(cols[3]),
+                            Age = age,
+                            Relation = relation,
+                            Category = category,
+                            ReasonKey = UnescapeField(cols[7]),
+                            Headline = UnescapeField(cols[8]),
+                            Message = UnescapeField(cols[9]),
+                            OldPA = oldPa,
+                            NewPA = newPa,
+                            CA = ca,
+                            AvgRating = avgRtg,
+                            SeasonMinutes = mins,
+                            FacilityRating = facRtg,
+                            AssistantName = UnescapeField(cols[16]),
+                            IsRead = isRead
+                        });
+                    }
+
+                    if (_entries.Count > 0 && !string.IsNullOrWhiteSpace(_entries[0].AssistantName))
+                        AssistantName = _entries[0].AssistantName;
+                }
             }
             catch (Exception ex)
             {
                 Plugin.Log.LogWarning($"[DynamicPotential] Failed to load staff reports: {ex.Message}");
             }
+
+            LoadRadarLocked();
         }
     }
 
@@ -271,6 +337,10 @@ internal sealed class StaffReportStore
                 "Pushing Past Projected Ceiling",
                 $"Despite already approaching his earlier projection, {name}'s ({age}) strong form{relationContext} ({rtg} avg) suggests he still has room to grow further."
             ),
+            "Ironman" => (
+                "Relentless Workrate & Consistency",
+                $"Coaches highlight {name}'s ({age}) remarkable durability and relentless workload{relationContext} ({seasonMinutes} mins, {rtg} avg). His sustained competitive exposure is pushing his development ceiling higher."
+            ),
             "CatastrophicInjury" or "CatastrophicInjuryU18" => (
                 "Severe Setback to Potential",
                 $"Following a devastating injury spell ({injuredDays} days out), medical and coaching staff fear {name} ({age}) may struggle to reach his original projected ceiling."
@@ -380,6 +450,98 @@ internal sealed class StaffReportStore
         catch (Exception ex)
         {
             Plugin.Log.LogWarning($"[DynamicPotential] Failed to write staff report text file: {ex.Message}");
+        }
+    }
+
+    private string GetRadarFilePath() => Path.Combine(_stateDir, $"{SaveKey}.radar.tsv");
+
+    private void LoadRadarLocked()
+    {
+        try
+        {
+            string path = GetRadarFilePath();
+            if (!File.Exists(path)) return;
+
+            foreach (string line in File.ReadAllLines(path, Encoding.UTF8))
+            {
+                if (string.IsNullOrWhiteSpace(line)) continue;
+                if (line.StartsWith("#DATE\t", StringComparison.Ordinal))
+                {
+                    RadarUpdatedDate = line.Substring(6).Trim();
+                    continue;
+                }
+                if (line.StartsWith("#")) continue;
+
+                string[] cols = line.Split('\t');
+                if (cols.Length < 12) continue;
+
+                if (!int.TryParse(cols[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out int uid)) continue;
+                if (!int.TryParse(cols[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out int age)) continue;
+                if (!Enum.TryParse<PlayerClubRelation>(cols[3], out var relation)) relation = PlayerClubRelation.Squad;
+                if (!Enum.TryParse<RadarStatus>(cols[4], out var status)) status = RadarStatus.TrendingUp;
+                if (!float.TryParse(cols[7], NumberStyles.Float, CultureInfo.InvariantCulture, out float avgRtg)) avgRtg = 0f;
+                if (!int.TryParse(cols[8], NumberStyles.Integer, CultureInfo.InvariantCulture, out int mins)) mins = 0;
+                if (!int.TryParse(cols[9], NumberStyles.Integer, CultureInfo.InvariantCulture, out int deltaM)) deltaM = 0;
+                if (!int.TryParse(cols[10], NumberStyles.Integer, CultureInfo.InvariantCulture, out int daysMissed)) daysMissed = 0;
+                if (!int.TryParse(cols[11], NumberStyles.Integer, CultureInfo.InvariantCulture, out int ca)) ca = 0;
+                int pa = cols.Length > 12 && int.TryParse(cols[12], NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsedPa) ? parsedPa : 0;
+
+                _radarEntries.Add(new ClubRadarEntry
+                {
+                    UniqueId = uid,
+                    PlayerName = UnescapeField(cols[1]),
+                    Age = age,
+                    Relation = relation,
+                    Status = status,
+                    Tag = UnescapeField(cols[5]),
+                    Summary = UnescapeField(cols[6]),
+                    AvgRating = avgRtg,
+                    SeasonMinutes = mins,
+                    DeltaMinutes = deltaM,
+                    DaysMissed = daysMissed,
+                    CA = ca,
+                    PA = pa
+                });
+            }
+        }
+        catch (Exception ex)
+        {
+            Plugin.Log.LogWarning($"[DynamicPotential] Failed to load club radar: {ex.Message}");
+        }
+    }
+
+    private void SaveRadarLocked()
+    {
+        try
+        {
+            Directory.CreateDirectory(_stateDir);
+            var sb = new StringBuilder();
+            sb.Append("#DATE\t").AppendLine(EscapeField(RadarUpdatedDate));
+            sb.AppendLine("# UniqueId\tPlayerName\tAge\tRelation\tStatus\tTag\tSummary\tAvgRating\tSeasonMinutes\tDeltaMinutes\tDaysMissed\tCA\tPA");
+
+            foreach (var e in _radarEntries)
+            {
+                sb.Append(e.UniqueId.ToString(CultureInfo.InvariantCulture)).Append('\t')
+                  .Append(EscapeField(e.PlayerName)).Append('\t')
+                  .Append(e.Age.ToString(CultureInfo.InvariantCulture)).Append('\t')
+                  .Append(e.Relation.ToString()).Append('\t')
+                  .Append(e.Status.ToString()).Append('\t')
+                  .Append(EscapeField(e.Tag)).Append('\t')
+                  .Append(EscapeField(e.Summary)).Append('\t')
+                  .Append(e.AvgRating.ToString("F2", CultureInfo.InvariantCulture)).Append('\t')
+                  .Append(e.SeasonMinutes.ToString(CultureInfo.InvariantCulture)).Append('\t')
+                  .Append(e.DeltaMinutes.ToString(CultureInfo.InvariantCulture)).Append('\t')
+                  .Append(e.DaysMissed.ToString(CultureInfo.InvariantCulture)).Append('\t')
+                  .Append(e.CA.ToString(CultureInfo.InvariantCulture)).Append('\t')
+                  .Append(e.PA.ToString(CultureInfo.InvariantCulture))
+                  .AppendLine();
+            }
+
+            File.WriteAllText(GetRadarFilePath(), sb.ToString(), Encoding.UTF8);
+        }
+        catch (Exception ex)
+        {
+            Plugin.Log.LogWarning($"[DynamicPotential] Failed to save club radar: {ex.Message}");
         }
     }
 

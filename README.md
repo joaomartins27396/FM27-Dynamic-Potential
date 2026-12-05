@@ -4,12 +4,12 @@ A **BepInEx 6 (Unity IL2CPP)** plugin for **Football Manager 27** that introduce
 
 ---
 
-## Key Features (`v2.1.0`)
+## Key Features (`v2.2.0`)
 
 - **Performance-Based PA Growth (Ages 16–29)**
   - **Near-Ceiling & Late Bloomers:** Players close to their current potential (`PA - CA <= 15`) who maintain strong form (`AvgRating >= 7.10`) can push past their original ceiling (outfield up to age 27, goalkeepers up to age 29).
   - **Prodigy & Breakout Paths:** Youngsters (`16–17` with `>= 7.20`, `18–25` with `>= 7.30`, `26–27` with `>= 7.45`) performing well above expectations can unlock higher potential even when far from their current ceiling.
-  - **Minutes-Scaled Progression:** Playing time continuously scales growth (`0.40x` for light rotation, `0.75x` for rotation, `1.00x` for regulars, `1.15x` for heavy starters) and requires fresh minutes since the last evaluation cycle (`>= 120` delta minutes) so stale form is never rewarded twice.
+  - **Minutes-Scaled & Workload Bonus (`Ironman`):** Playing time continuously scales growth (`0.40x` to `1.15x`) and requires fresh minutes since the last evaluation cycle (`>= 120` delta minutes). High-workload players playing near the maximum minutes in a cycle (`>= 540` mins in 60 days) receive an effort multiplier (`1.12x–1.20x`), while indispensable starters (`>= 2400` season mins) near their ceiling qualify with a slightly lower rating floor (`>= 6.95`).
 - **Fair & Probabilistic PA Decay**
   - **Protected Youth & Subs:** Under-19 players (`<= 19`) never lose PA from inactivity or poor form. Squad/rotation players (`20–25`) with `AvgRating >= 6.75` are fully protected from inactivity decay.
   - **Inactivity & Flop Checks:** Only extreme lack of minutes over a 6-month window (`< 200` mins) or heavy minutes (`>= 500` mins) with disastrous form (`< 6.40`) trigger probabilistic decay checks—never guaranteed cliff drops.
@@ -25,11 +25,11 @@ A **BepInEx 6 (Unity IL2CPP)** plugin for **Football Manager 27** that introduce
 - **Fast Two-Stage Scanning & Full Auditability**
   - Lightweight pre-filter with player index caching across cycles (`~8–10s` after the initial scan; instant day-to-day progression between cycles).
   - Exports every PA change to `BepInEx/FM27DynamicPotential_Audit.csv` and persists per-save history in `BepInEx/config/FM27DynamicPotential_State/`.
-- **In-Game Staff Development Reports (`v2.1.0`)**
+- **In-Game Staff Development Reports & Club Radar (`v2.2.0`)**
   - Resolves your managed club and Assistant Manager / Best Coach automatically (`GameCurrentManagerClubTeam`), filtering reports strictly to **your own club's players** (First Team, Reserves/B, Youth, plus configurable Loaned Out and Loaned In players).
   - **Fog-of-War Friendly:** Displays qualitative coaching/scouting assessments without spoiling raw PA numbers by default (`ShowExactNumbersInReport = false`).
-  - **Discreet Overlay & Notification:** Shows a non-intrusive top-right badge when new updates arrive and opens a draggable, scrollable report window via **`F9`** (with `All / Growth / Concerns` and cycle filters).
-  - **Sidecar Persistence:** Saves club report history per save in `BepInEx/config/FM27DynamicPotential_State/<SaveKey>.reports.tsv` (and optional `.txt` export).
+  - **Club Radar Preview & Loan Monitoring:** Includes a dedicated **`Club Radar`** tab inside `F9` with **`All`**, **`Trending Up`**, **`At Risk`**, and **`Loans Only`** filters plus an instant **`Refresh`** button—highlighting youngsters who just need more minutes, indispensable `Ironman` performers, and players at risk of stagnation or injury *before* the next cycle closes.
+  - **Sidecar Persistence:** Saves club report history and radar snapshots per save in `BepInEx/config/FM27DynamicPotential_State/<SaveKey>.reports.tsv` and `<SaveKey>.radar.tsv`.
 
 ---
 
@@ -66,7 +66,7 @@ All thresholds, probabilities, multipliers, and toggles can be customized in `Be
 | --- | --- |
 | `[General]` | `EnableMod`, `EnableDebugLog`, `WriteAuditCsv`, `MaxConsolePlayerLogsPerCycle` |
 | `[Evaluation]` | `EvaluationPeriodDays` (default `60`), `ForceEvaluateOnNextDay` (auto-resets to `false`) |
-| `[Growth]` | `NearCeilingMaxGap`, `MinRatingNearCeiling`, `MinRatingProdigyU17`, `MinRatingBreakoutU25`, `MinRatingBreakout26To27`, `MaxPAIncreasePerCycle` |
+| `[Growth]` | `NearCeilingMaxGap`, `MinRatingNearCeiling`, `MinRatingProdigyU17`, `MinRatingBreakoutU25`, `MinRatingBreakout26To27`, `MaxPAIncreasePerCycle`, `EnableWorkloadBonus`, `HighEffortCycleMinutes`, `IronmanSeasonMinutes`, `IronmanMinRating` |
 | `[Decay]` | `MinAgeForInactivityDecay`, `MaxAgeForInactivityDecay`, `MinMinutesPer6Months`, `ProtectedSubMinRating`, `EnableFlopDecay`, `SevereInjuryDays`, `CatastrophicInjuryDays`, `MaxPADecayPerCycle` |
 | `[Protections]` | `GoalkeepersImmuneToDecay`, `AllowMinimalUnloadedInternationalBuff` |
 | `[Facilities]` | `EnableFacilitiesModifier`, `FacilitiesGrowthImpact`, `FacilitiesDecayProtection` |

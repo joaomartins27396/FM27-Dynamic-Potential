@@ -24,6 +24,10 @@ internal sealed class ModConfig
     public ConfigEntry<int> MinSeasonMinutesForGrowth { get; }
     public ConfigEntry<int> MinCycleDeltaMinutesForGrowth { get; }
     public ConfigEntry<int> MaxPAIncreasePerCycle { get; }
+    public ConfigEntry<bool> EnableWorkloadBonus { get; }
+    public ConfigEntry<int> HighEffortCycleMinutes { get; }
+    public ConfigEntry<int> IronmanSeasonMinutes { get; }
+    public ConfigEntry<float> IronmanMinRating { get; }
 
     // Decay (Descida de PA)
     public ConfigEntry<int> MinAgeForInactivityDecay { get; }
@@ -92,6 +96,14 @@ internal sealed class ModConfig
             "Minimum minutes played since the previous evaluation cycle to avoid rewarding stale matches repeatedly.");
         MaxPAIncreasePerCycle = cfg.Bind("Growth", "MaxPAIncreasePerCycle", 8,
             "Maximum PA increase allowed in a single evaluation cycle.");
+        EnableWorkloadBonus = cfg.Bind("Growth", "EnableWorkloadBonus", true,
+            "Rewards players with very high match minutes during the evaluation period or season (Ironman/effort bonus).");
+        HighEffortCycleMinutes = cfg.Bind("Growth", "HighEffortCycleMinutes", 540,
+            "Cycle delta minutes (for a 60-day cycle, ~6 full matches; scaled automatically with EvaluationPeriodDays) to trigger the cycle effort bonus.");
+        IronmanSeasonMinutes = cfg.Bind("Growth", "IronmanSeasonMinutes", 2400,
+            "Season minutes threshold (~27 full matches) to qualify for the Ironman near-ceiling rating tolerance.");
+        IronmanMinRating = cfg.Bind("Growth", "IronmanMinRating", 6.95f,
+            "Minimum average rating required for Ironman/high-workload near-ceiling eligibility (prevents rewarding poor form).");
 
         MinAgeForInactivityDecay = cfg.Bind("Decay", "MinAgeForInactivityDecay", 20,
             "Minimum age to penalize lack of competitive minutes or flop form (U19 players are protected).");

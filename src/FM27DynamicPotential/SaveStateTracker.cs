@@ -26,6 +26,9 @@ internal sealed class SaveStateTracker
         _stateDir = Path.Combine(bepInExRootPath, "config", "FM27DynamicPotential_State");
     }
 
+    public bool TryGet(int uniqueId, out PlayerHistoryEntry? entry) =>
+        _players.TryGetValue(uniqueId, out entry);
+
     public PlayerHistoryEntry GetOrCreate(int uniqueId, int currentSeasonMinutes)
     {
         if (!_players.TryGetValue(uniqueId, out var entry))

@@ -13,7 +13,7 @@ internal sealed class StaffReportOverlay : MonoBehaviour
 
     private bool _stylesInitialized;
     private bool _windowOpen;
-    private Rect _windowRect = new(0f, 0f, 760f, 560f);
+    private Rect _windowRect = new(0f, 0f, 780f, 580f);
     private bool _windowRectInitialized;
 
     // Drag state
@@ -24,11 +24,18 @@ internal sealed class StaffReportOverlay : MonoBehaviour
     private int _toastNewCount;
     private float _toastExpireRealtime = -1f;
 
-    // Filters & Pagination
+    // Top-level view: 0 = Reports, 1 = Club Radar
+    private int _activeTab;
+
+    // Reports Filters & Pagination
     private int _categoryFilter; // 0 = All, 1 = Growth, 2 = Concerns
     private int _selectedCycleIndex; // 0 = All Cycles, >0 = specific cycle from _cycleOptions
-    private int _currentPage;
+    private int _reportsPage;
     private readonly List<int> _cycleOptions = new();
+
+    // Radar Filters & Pagination
+    private int _radarFilter; // 0 = All, 1 = Trending Up, 2 = At Risk, 3 = Loans Only
+    private int _radarPage;
 
     // Cached textures & styles (using only non-stripped GUI.Box / GUI.Label)
     private GUIContent? _emptyContent;
@@ -40,6 +47,7 @@ internal sealed class StaffReportOverlay : MonoBehaviour
     private Texture2D? _texButtonActiveBg;
     private Texture2D? _texToastBg;
     private Texture2D? _texGreen;
+    private Texture2D? _texTeal;
     private Texture2D? _texAmber;
     private Texture2D? _texRed;
     private Texture2D? _texBorder;
@@ -50,6 +58,7 @@ internal sealed class StaffReportOverlay : MonoBehaviour
     private GUIStyle? _styleToastBg;
     private GUIStyle? _styleBorder;
     private GUIStyle? _styleAccentGreen;
+    private GUIStyle? _styleAccentTeal;
     private GUIStyle? _styleAccentAmber;
     private GUIStyle? _styleAccentRed;
 
@@ -71,12 +80,22 @@ internal sealed class StaffReportOverlay : MonoBehaviour
     private Rect _toastCloseRect;
     private Rect _headerDragRect;
     private Rect _closeBtnRect;
+    private Rect _tabReportsRect;
+    private Rect _tabRadarRect;
+
     private Rect _filterAllRect;
     private Rect _filterGrowthRect;
     private Rect _filterConcernsRect;
     private Rect _cyclePrevRect;
     private Rect _cycleNextRect;
     private Rect _markReadRect;
+
+    private Rect _radarAllRect;
+    private Rect _radarUpRect;
+    private Rect _radarRiskRect;
+    private Rect _radarLoansRect;
+    private Rect _radarRefreshRect;
+
     private Rect _pagePrevRect;
     private Rect _pageNextRect;
     private int _totalPages = 1;
@@ -91,7 +110,7 @@ internal sealed class StaffReportOverlay : MonoBehaviour
         int dur = Plugin.ModCfg.NotificationDurationSeconds.Value;
         _toastExpireRealtime = dur > 0 ? Time.realtimeSinceStartup + dur : -1f;
         _selectedCycleIndex = 0;
-        _currentPage = 0;
+        _reportsPage = 0;
     }
 
     public void ToggleWindow()
@@ -150,8 +169,8 @@ internal sealed class StaffReportOverlay : MonoBehaviour
         {
             if (!_windowRectInitialized)
             {
-                float w = Mathf.Min(760f, Screen.width - 40f);
-                float h = Mathf.Min(560f, Screen.height - 40f);
+                float w = Mathf.Min(780f, Screen.width - 40f);
+                float h = Mathf.Min(580f, Screen.height - 40f);
                 _windowRect = new Rect((Screen.width - w) * 0.5f, (Screen.height - h) * 0.5f, w, h);
                 _windowRectInitialized = true;
             }
@@ -187,8 +206,9 @@ internal sealed class StaffReportOverlay : MonoBehaviour
             float scrollY = mouse.scroll.ReadValue().y;
             if (Mathf.Abs(scrollY) > 0.1f && _windowRect.Contains(mouseGui) && _totalPages > 1)
             {
-                if (scrollY < 0f && _currentPage < _totalPages - 1) _currentPage++;
-                else if (scrollY > 0f && _currentPage > 0) _currentPage--;
+                ref int page = ref (_activeTab == 0 ? ref _reportsPage : ref _radarPage);
+                if (scrollY < 0f && page < _totalPages - 1) page++;
+                else if (scrollY > 0f && page > 0) page--;
             }
 
             if (!clicked) return;
@@ -199,34 +219,55 @@ internal sealed class StaffReportOverlay : MonoBehaviour
                 _isDragging = false;
                 return;
             }
+            if (_tabReportsRect.Contains(mouseGui)) { _activeTab = 0; return; }
+            if (_tabRadarRect.Contains(mouseGui)) { _activeTab = 1; return; }
+
             if (_headerDragRect.Contains(mouseGui))
             {
                 _isDragging = true;
                 _dragOffset = new Vector2(mouseGui.x - _windowRect.x, mouseGui.y - _windowRect.y);
                 return;
             }
-            if (_filterAllRect.Contains(mouseGui)) { _categoryFilter = 0; _currentPage = 0; return; }
-            if (_filterGrowthRect.Contains(mouseGui)) { _categoryFilter = 1; _currentPage = 0; return; }
-            if (_filterConcernsRect.Contains(mouseGui)) { _categoryFilter = 2; _currentPage = 0; return; }
-            if (_cyclePrevRect.Contains(mouseGui) && _cycleOptions.Count > 0)
+
+            if (_activeTab == 0)
             {
-                _selectedCycleIndex = (_selectedCycleIndex - 1 + (_cycleOptions.Count + 1)) % (_cycleOptions.Count + 1);
-                _currentPage = 0;
-                return;
+                if (_filterAllRect.Contains(mouseGui)) { _categoryFilter = 0; _reportsPage = 0; return; }
+                if (_filterGrowthRect.Contains(mouseGui)) { _categoryFilter = 1; _reportsPage = 0; return; }
+                if (_filterConcernsRect.Contains(mouseGui)) { _categoryFilter = 2; _reportsPage = 0; return; }
+                if (_cyclePrevRect.Contains(mouseGui) && _cycleOptions.Count > 0)
+                {
+                    _selectedCycleIndex = (_selectedCycleIndex - 1 + (_cycleOptions.Count + 1)) % (_cycleOptions.Count + 1);
+                    _reportsPage = 0;
+                    return;
+                }
+                if (_cycleNextRect.Contains(mouseGui) && _cycleOptions.Count > 0)
+                {
+                    _selectedCycleIndex = (_selectedCycleIndex + 1) % (_cycleOptions.Count + 1);
+                    _reportsPage = 0;
+                    return;
+                }
+                if (_markReadRect.Contains(mouseGui))
+                {
+                    Plugin.ReportStore.MarkAllRead();
+                    return;
+                }
+                if (_pagePrevRect.Contains(mouseGui) && _reportsPage > 0) { _reportsPage--; return; }
+                if (_pageNextRect.Contains(mouseGui) && _reportsPage < _totalPages - 1) { _reportsPage++; return; }
             }
-            if (_cycleNextRect.Contains(mouseGui) && _cycleOptions.Count > 0)
+            else
             {
-                _selectedCycleIndex = (_selectedCycleIndex + 1) % (_cycleOptions.Count + 1);
-                _currentPage = 0;
-                return;
+                if (_radarAllRect.Contains(mouseGui)) { _radarFilter = 0; _radarPage = 0; return; }
+                if (_radarUpRect.Contains(mouseGui)) { _radarFilter = 1; _radarPage = 0; return; }
+                if (_radarRiskRect.Contains(mouseGui)) { _radarFilter = 2; _radarPage = 0; return; }
+                if (_radarLoansRect.Contains(mouseGui)) { _radarFilter = 3; _radarPage = 0; return; }
+                if (_radarRefreshRect.Contains(mouseGui))
+                {
+                    Plugin.Bridge.RequestRadarRefresh();
+                    return;
+                }
+                if (_pagePrevRect.Contains(mouseGui) && _radarPage > 0) { _radarPage--; return; }
+                if (_pageNextRect.Contains(mouseGui) && _radarPage < _totalPages - 1) { _radarPage++; return; }
             }
-            if (_markReadRect.Contains(mouseGui))
-            {
-                Plugin.ReportStore.MarkAllRead();
-                return;
-            }
-            if (_pagePrevRect.Contains(mouseGui) && _currentPage > 0) { _currentPage--; return; }
-            if (_pageNextRect.Contains(mouseGui) && _currentPage < _totalPages - 1) { _currentPage++; return; }
         }
         else if (_toastNewCount > 0 && clicked)
         {
@@ -238,6 +279,7 @@ internal sealed class StaffReportOverlay : MonoBehaviour
             }
             if (_toastRect.Contains(mouseGui))
             {
+                _activeTab = 0;
                 _windowOpen = true;
                 _toastNewCount = 0;
                 _toastExpireRealtime = -1f;
@@ -259,9 +301,7 @@ internal sealed class StaffReportOverlay : MonoBehaviour
         GUI.Box(new Rect(x, y, 4f, h), _emptyContent!, _styleAccentGreen!);
         DrawBorder(_toastRect, 1f);
 
-        string keyName = string.IsNullOrWhiteSpace(Plugin.ModCfg.ReportToggleKey.Value)
-            ? "F9"
-            : Plugin.ModCfg.ReportToggleKey.Value.Trim().ToUpperInvariant();
+        string keyName = GetToggleKeyLabel();
 
         GUI.Label(new Rect(x + 12f, y + 8f, w - 44f, 22f), new GUIContent("Staff Development Report"), _styleToastTitle!);
         GUI.Label(
@@ -284,17 +324,31 @@ internal sealed class StaffReportOverlay : MonoBehaviour
         DrawBorder(_windowRect, 1f);
 
         var store = Plugin.ReportStore;
-        var allEntries = store.GetSnapshot();
 
-        // Header
-        GUI.Label(new Rect(x + 16f, y + 8f, w - 70f, 24f), new GUIContent($"{store.ClubName} — Staff Development Report"), _styleTitle!);
-        GUI.Label(new Rect(x + 16f, y + 32f, w - 70f, 20f), new GUIContent($"From: {store.AssistantName}"), _styleSubtitle!);
+        // Header + Top View Tabs
+        GUI.Label(new Rect(x + 16f, y + 8f, w - 290f, 24f), new GUIContent($"{store.ClubName} — Staff Development"), _styleTitle!);
+        GUI.Label(new Rect(x + 16f, y + 32f, w - 290f, 20f), new GUIContent($"From: {store.AssistantName}"), _styleSubtitle!);
 
-        _closeBtnRect = new Rect(x + w - 38f, y + 12f, 24f, 24f);
-        _headerDragRect = new Rect(x, y, w - 45f, 58f);
+        _tabReportsRect = new Rect(x + w - 268f, y + 14f, 94f, 28f);
+        _tabRadarRect = new Rect(x + w - 168f, y + 14f, 118f, 28f);
+        _closeBtnRect = new Rect(x + w - 40f, y + 14f, 26f, 28f);
+        _headerDragRect = new Rect(x, y, w - 275f, 58f);
+
+        DrawButtonBox(_tabReportsRect, "Reports", _activeTab == 0, mouseGui);
+        DrawButtonBox(_tabRadarRect, $"Club Radar ({store.RadarCount})", _activeTab == 1, mouseGui);
         DrawButtonBox(_closeBtnRect, "X", false, mouseGui);
 
-        // Toolbar (y + 66)
+        if (_activeTab == 0)
+            DrawReportsTab(x, y, w, h, store, mouseGui);
+        else
+            DrawRadarTab(x, y, w, h, store, mouseGui);
+    }
+
+    [HideFromIl2Cpp]
+    private void DrawReportsTab(float x, float y, float w, float h, StaffReportStore store, Vector2 mouseGui)
+    {
+        var allEntries = store.GetSnapshot();
+
         float ty = y + 66f;
         _filterAllRect = new Rect(x + 16f, ty, 64f, 26f);
         _filterGrowthRect = new Rect(x + 86f, ty, 88f, 26f);
@@ -319,7 +373,6 @@ internal sealed class StaffReportOverlay : MonoBehaviour
         _markReadRect = new Rect(x + w - 130f, ty, 114f, 26f);
         DrawButtonBox(_markReadRect, "Mark All Read", false, mouseGui);
 
-        // Filter entries
         int targetCycle = (_selectedCycleIndex > 0 && _selectedCycleIndex <= _cycleOptions.Count)
             ? _cycleOptions[_selectedCycleIndex - 1]
             : -1;
@@ -335,8 +388,8 @@ internal sealed class StaffReportOverlay : MonoBehaviour
         }
 
         _totalPages = Math.Max(1, (filtered.Count + CardsPerPage - 1) / CardsPerPage);
-        if (_currentPage >= _totalPages) _currentPage = _totalPages - 1;
-        if (_currentPage < 0) _currentPage = 0;
+        if (_reportsPage >= _totalPages) _reportsPage = _totalPages - 1;
+        if (_reportsPage < 0) _reportsPage = 0;
 
         float bodyY = y + 104f;
         float bodyW = w - 32f;
@@ -351,7 +404,7 @@ internal sealed class StaffReportOverlay : MonoBehaviour
         }
         else
         {
-            int start = _currentPage * CardsPerPage;
+            int start = _reportsPage * CardsPerPage;
             int end = Math.Min(filtered.Count, start + CardsPerPage);
             float cy = bodyY;
             float maxY = y + h - 42f;
@@ -368,20 +421,90 @@ internal sealed class StaffReportOverlay : MonoBehaviour
             }
         }
 
-        // Footer + Pagination
+        DrawFooterPagination(
+            x, y, w, h,
+            $"Reports: {filtered.Count}/{allEntries.Count} • Unread: {store.UnreadCount} • Toggle: {GetToggleKeyLabel()}",
+            _reportsPage, _totalPages, mouseGui);
+    }
+
+    [HideFromIl2Cpp]
+    private void DrawRadarTab(float x, float y, float w, float h, StaffReportStore store, Vector2 mouseGui)
+    {
+        var allRadar = store.GetRadarSnapshot();
+
+        float ty = y + 66f;
+        _radarAllRect = new Rect(x + 16f, ty, 64f, 26f);
+        _radarUpRect = new Rect(x + 86f, ty, 102f, 26f);
+        _radarRiskRect = new Rect(x + 194f, ty, 88f, 26f);
+        _radarLoansRect = new Rect(x + 288f, ty, 98f, 26f);
+        _radarRefreshRect = new Rect(x + w - 106f, ty, 90f, 26f);
+
+        DrawButtonBox(_radarAllRect, "All", _radarFilter == 0, mouseGui);
+        DrawButtonBox(_radarUpRect, "Trending Up", _radarFilter == 1, mouseGui);
+        DrawButtonBox(_radarRiskRect, "At Risk", _radarFilter == 2, mouseGui);
+        DrawButtonBox(_radarLoansRect, "Loans Only", _radarFilter == 3, mouseGui);
+        DrawButtonBox(_radarRefreshRect, "Refresh", false, mouseGui);
+
+        var filtered = new List<ClubRadarEntry>(allRadar.Count);
+        for (int i = 0; i < allRadar.Count; i++)
+        {
+            var e = allRadar[i];
+            if (_radarFilter == 1 && !e.IsPositive) continue;
+            if (_radarFilter == 2 && e.IsPositive) continue;
+            if (_radarFilter == 3 && e.Relation == PlayerClubRelation.Squad) continue;
+            filtered.Add(e);
+        }
+
+        _totalPages = Math.Max(1, (filtered.Count + CardsPerPage - 1) / CardsPerPage);
+        if (_radarPage >= _totalPages) _radarPage = _totalPages - 1;
+        if (_radarPage < 0) _radarPage = 0;
+
+        float bodyY = y + 104f;
+        float bodyW = w - 32f;
+        bool showDebug = Plugin.ModCfg.ShowExactNumbersInReport.Value;
+
+        if (filtered.Count == 0)
+        {
+            GUI.Label(
+                new Rect(x + 24f, bodyY + 20f, bodyW - 16f, 60f),
+                new GUIContent("No players currently flagged on your Club Radar.\nThe radar updates automatically after each evaluation cycle (or click Refresh after a cycle)."),
+                _styleCardBody!);
+        }
+        else
+        {
+            int start = _radarPage * CardsPerPage;
+            int end = Math.Min(filtered.Count, start + CardsPerPage);
+            float cy = bodyY;
+            float maxY = y + h - 42f;
+
+            for (int i = start; i < end; i++)
+            {
+                var e = filtered[i];
+                float msgH = EstimateTextHeight(e.Summary, bodyW - 24f);
+                float cardH = 38f + msgH + (showDebug ? 20f : 6f);
+                if (cy + cardH > maxY) break;
+
+                DrawRadarCard(new Rect(x + 16f, cy, bodyW, cardH), e, msgH, showDebug);
+                cy += cardH + 8f;
+            }
+        }
+
+        string dateLabel = string.IsNullOrWhiteSpace(store.RadarUpdatedDate) ? "Pending cycle" : store.RadarUpdatedDate;
+        DrawFooterPagination(
+            x, y, w, h,
+            $"Radar as of {dateLabel} • Showing {filtered.Count}/{allRadar.Count} • Toggle: {GetToggleKeyLabel()}",
+            _radarPage, _totalPages, mouseGui);
+    }
+
+    private void DrawFooterPagination(float x, float y, float w, float h, string leftText, int page, int totalPages, Vector2 mouseGui)
+    {
         float fy = y + h - 34f;
-        string keyName = string.IsNullOrWhiteSpace(Plugin.ModCfg.ReportToggleKey.Value)
-            ? "F9"
-            : Plugin.ModCfg.ReportToggleKey.Value.Trim().ToUpperInvariant();
-        GUI.Label(
-            new Rect(x + 16f, fy + 2f, w - 210f, 22f),
-            new GUIContent($"Reports: {filtered.Count}/{allEntries.Count} • Unread: {store.UnreadCount} • Toggle: {keyName}"),
-            _styleSubtitle!);
+        GUI.Label(new Rect(x + 16f, fy + 2f, w - 210f, 22f), new GUIContent(leftText), _styleSubtitle!);
 
         _pagePrevRect = new Rect(x + w - 180f, fy, 46f, 24f);
         _pageNextRect = new Rect(x + w - 62f, fy, 46f, 24f);
         DrawButtonBox(_pagePrevRect, "Prev", false, mouseGui);
-        GUI.Label(new Rect(x + w - 130f, fy + 2f, 64f, 22f), new GUIContent($"{_currentPage + 1}/{_totalPages}"), _styleBadge!);
+        GUI.Label(new Rect(x + w - 130f, fy + 2f, 64f, 22f), new GUIContent($"{page + 1}/{totalPages}"), _styleBadge!);
         DrawButtonBox(_pageNextRect, "Next", false, mouseGui);
     }
 
@@ -395,12 +518,7 @@ internal sealed class StaffReportOverlay : MonoBehaviour
             : (e.ReasonKey.Contains("Catastrophic") ? _styleAccentRed! : _styleAccentAmber!);
         GUI.Box(new Rect(rect.x, rect.y, 4f, rect.height), _emptyContent!, accent);
 
-        string tag = e.Relation switch
-        {
-            PlayerClubRelation.LoanedOut => "Loaned Out",
-            PlayerClubRelation.LoanedIn => "Loaned In",
-            _ => "Club"
-        };
+        string tag = FormatRelation(e.Relation);
         string unreadDot = e.IsRead ? "" : "[NEW] ";
 
         GUI.Label(
@@ -428,6 +546,59 @@ internal sealed class StaffReportOverlay : MonoBehaviour
                 _styleCardDebug!);
         }
     }
+
+    [HideFromIl2Cpp]
+    private void DrawRadarCard(Rect rect, ClubRadarEntry e, float msgH, bool showDebug)
+    {
+        GUI.Box(rect, _emptyContent!, _styleCardBg!);
+
+        GUIStyle accent = e.Status switch
+        {
+            RadarStatus.TrendingUp => _styleAccentGreen!,
+            RadarStatus.NeedsMinutes => _styleAccentTeal!,
+            RadarStatus.InjuryRisk => _styleAccentRed!,
+            _ => _styleAccentAmber!
+        };
+        GUI.Box(new Rect(rect.x, rect.y, 4f, rect.height), _emptyContent!, accent);
+
+        string rel = FormatRelation(e.Relation);
+
+        GUI.Label(
+            new Rect(rect.x + 12f, rect.y + 6f, rect.width - 220f, 20f),
+            new GUIContent($"{e.PlayerName} ({e.Age}y) — [{e.Tag}]"),
+            _styleCardTitle!);
+
+        GUI.Label(
+            new Rect(rect.x + rect.width - 208f, rect.y + 6f, 198f, 20f),
+            new GUIContent($"{rel} • Avg {e.AvgRating:F2} • {e.SeasonMinutes}m"),
+            _styleCardMeta!);
+
+        GUI.Label(
+            new Rect(rect.x + 12f, rect.y + 28f, rect.width - 24f, msgH + 4f),
+            new GUIContent(e.Summary),
+            _styleCardBody!);
+
+        if (showDebug)
+        {
+            int gap = e.PA - e.CA;
+            GUI.Label(
+                new Rect(rect.x + 12f, rect.y + 32f + msgH, rect.width - 24f, 18f),
+                new GUIContent($"[Debug CA: {e.CA} | PA: {e.PA} | Gap: {gap} | CycleDelta: +{e.DeltaMinutes}m]"),
+                _styleCardDebug!);
+        }
+    }
+
+    private static string FormatRelation(PlayerClubRelation rel) => rel switch
+    {
+        PlayerClubRelation.LoanedOut => "Loaned Out",
+        PlayerClubRelation.LoanedIn => "Loaned In",
+        _ => "Club"
+    };
+
+    private string GetToggleKeyLabel() =>
+        string.IsNullOrWhiteSpace(Plugin.ModCfg.ReportToggleKey.Value)
+            ? "F9"
+            : Plugin.ModCfg.ReportToggleKey.Value.Trim().ToUpperInvariant();
 
     private void DrawButtonBox(Rect rect, string label, bool active, Vector2 mouseGui)
     {
@@ -488,6 +659,7 @@ internal sealed class StaffReportOverlay : MonoBehaviour
         _texButtonActiveBg = MakeSolidTex(new Color(0.20f, 0.45f, 0.38f, 0.98f));
         _texToastBg = MakeSolidTex(new Color(0.10f, 0.13f, 0.18f, 0.96f));
         _texGreen = MakeSolidTex(new Color(0.22f, 0.78f, 0.45f, 1f));
+        _texTeal = MakeSolidTex(new Color(0.22f, 0.68f, 0.85f, 1f));
         _texAmber = MakeSolidTex(new Color(0.92f, 0.65f, 0.18f, 1f));
         _texRed = MakeSolidTex(new Color(0.86f, 0.27f, 0.27f, 1f));
         _texBorder = MakeSolidTex(new Color(0.32f, 0.38f, 0.48f, 0.85f));
@@ -498,6 +670,7 @@ internal sealed class StaffReportOverlay : MonoBehaviour
         _styleToastBg = MakeBgStyle(_texToastBg);
         _styleBorder = MakeBgStyle(_texBorder);
         _styleAccentGreen = MakeBgStyle(_texGreen);
+        _styleAccentTeal = MakeBgStyle(_texTeal);
         _styleAccentAmber = MakeBgStyle(_texAmber);
         _styleAccentRed = MakeBgStyle(_texRed);
 

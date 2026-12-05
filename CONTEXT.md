@@ -32,5 +32,5 @@ Documentos de design e plano: `docs/dynamic_potential_analysis.md`.
 - [x] Baixar **BepInEx 6 (`Unity.IL2CPP` `win-x64` Bleeding Edge)** em `tools/` e preparar deploy para a pasta do FM 27
 - [x] Abrir o FM 27 1x para gerar `BepInEx/interop/*.dll`
 - [x] Inspecionar as DLLs de `interop/` e `game_plugin.dll` para mapear classes de Jogador (`CA`, `PA`, idade, personalidade, minutos, lesões), escrita nativa de `PA` (`PPAB`) e o ciclo de calendário (`GameDate`)
-- [x] Criar projeto C# completo (`v1.0.0`), evoluir para `v2.0.0` (pipeline em 4 passos, ligas ativas, imunidade GR, escala de minutos, instalações de clubes) e adicionar `v2.1.0` em branch dedicada (`StaffReportStore.cs` + `StaffReportOverlay.cs` in-game via `F9`)
-- [ ] Validar em jogo o painel `Staff Development Report` (`F9`) da `v2.1.0` e decidir merge para `main`
+- [x] Criar projeto C# completo (`v1.0.0`), evoluir para `v2.0.0` (pipeline em 4 passos, ligas ativas, imunidade GR, escala de minutos, instalações de clubes) e adicionar `v2.2.0` na branch `feature/staff-development-report` (`StaffReportStore.cs`, `StaffReportOverlay.cs` com `Reports` + `Club Radar`, e bónus `WorkloadBonus` / `Ironman`)
+- [ ] Validar em jogo o painel `F9` (`Reports` + `Club Radar`) e o bónus `Ironman` antes de decidir merge para `main`

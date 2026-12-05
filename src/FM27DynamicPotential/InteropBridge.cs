@@ -144,6 +144,7 @@ internal sealed class InteropBridge
         public bool IsActiveLeague;
         public bool IsOnActiveLoan;
         public float EffectiveRating;
+        public bool IsHumanClubRadarOnly;
     }
 
     private Bindings? _bindings;
@@ -168,6 +169,9 @@ internal sealed class InteropBridge
     private string _humanClubName = "Your Club";
     private string _assistantManagerName = "Coaching Staff";
     private readonly List<StaffReportEntry> _cycleReportBuffer = new();
+    private readonly List<ClubRadarEntry> _cycleRadarBuffer = new();
+    private readonly List<Stage1Candidate> _lastHumanClubCandidates = new();
+    private bool _isRadarOnlyRefresh;
 
     private readonly PreFilterSlot[] _preSlots = new PreFilterSlot[PreFilterSlotCount];
     private readonly ClubSlot[] _clubSlots = new ClubSlot[ClubSlotCount];
@@ -456,6 +460,9 @@ internal sealed class InteropBridge
         _clubFacilitiesCache.Clear();
         _candidateQueue.Clear();
         _cycleReportBuffer.Clear();
+        _cycleRadarBuffer.Clear();
+        _lastHumanClubCandidates.Clear();
+        _isRadarOnlyRefresh = false;
         RefreshHumanClubInfo();
         _cachedPlayerDbIndices.Clear();
         _highWaterDbIndex = 0;
@@ -651,6 +658,9 @@ internal sealed class InteropBridge
         _clubFacilitiesCache.Clear();
         _candidateQueue.Clear();
         _cycleReportBuffer.Clear();
+        _cycleRadarBuffer.Clear();
+        _lastHumanClubCandidates.Clear();
+        _isRadarOnlyRefresh = false;
         RefreshHumanClubInfo();
 
         _scannedPersons = 0;
@@ -900,37 +910,61 @@ internal sealed class InteropBridge
         bool isInactivityWindow = (_state.EvaluationCycleCount % cyclesPer6Months) == 0;
         var uniqueClubSet = new HashSet<int>();
 
+        float minStep2Rtg = _cfg.EnableWorkloadBonus.Value ? Math.Min(7.05f, _cfg.IronmanMinRating.Value) : 7.05f;
+
         foreach (var r in _stage1Records)
         {
             bool isActiveLeague = !string.IsNullOrEmpty(r.DivisionKey) && activeDivisions.Contains(r.DivisionKey);
             bool isOnActiveLoan = r.LoanApps >= 2;
             float effRtg = ComputeEffectiveRating(r.ClubApps, r.ClubRating, r.LoanApps, r.LoanRating);
+            bool enqueued = false;
 
             if (!isActiveLeague && !isOnActiveLoan)
             {
                 if (_cfg.AllowMinimalUnloadedInternationalBuff.Value && effRtg >= 7.35f)
                 {
                     EnqueueCandidate(r, false, false, effRtg, uniqueClubSet);
+                    enqueued = true;
                 }
-                continue;
-            }
-
-            int estMinutes = (r.ClubApps + r.LoanApps) * 75;
-            bool growthCandidate = estMinutes >= 225 && effRtg >= 7.05f;
-            bool injuryCandidate = r.DaysMissed >= _cfg.SevereInjuryDays.Value;
-            bool semiAnnualCandidate = isInactivityWindow &&
-                                       r.Age >= _cfg.MinAgeForInactivityDecay.Value &&
-                                       r.Age <= _cfg.MaxAgeForInactivityDecay.Value &&
-                                       ((estMinutes < 300 && effRtg < _cfg.ProtectedSubMinRating.Value) ||
-                                        (_cfg.EnableFlopDecay.Value && estMinutes >= 450 && effRtg > 0.1f && effRtg < _cfg.FlopMaxRating.Value + 0.05f));
-
-            if (growthCandidate || injuryCandidate || semiAnnualCandidate)
-            {
-                EnqueueCandidate(r, isActiveLeague, isOnActiveLoan, effRtg, uniqueClubSet);
             }
             else
             {
-                _state.RecordCycleMinutesOnly(r.UniqueId, estMinutes, cyclesPer6Months);
+                int estMinutes = (r.ClubApps + r.LoanApps) * 75;
+                bool growthCandidate = estMinutes >= 225 && effRtg >= minStep2Rtg;
+                bool injuryCandidate = r.DaysMissed >= _cfg.SevereInjuryDays.Value;
+                bool semiAnnualCandidate = isInactivityWindow &&
+                                           r.Age >= _cfg.MinAgeForInactivityDecay.Value &&
+                                           r.Age <= _cfg.MaxAgeForInactivityDecay.Value &&
+                                           ((estMinutes < 300 && effRtg < _cfg.ProtectedSubMinRating.Value) ||
+                                            (_cfg.EnableFlopDecay.Value && estMinutes >= 450 && effRtg > 0.1f && effRtg < _cfg.FlopMaxRating.Value + 0.05f));
+
+                if (growthCandidate || injuryCandidate || semiAnnualCandidate)
+                {
+                    EnqueueCandidate(r, isActiveLeague, isOnActiveLoan, effRtg, uniqueClubSet);
+                    enqueued = true;
+                }
+                else
+                {
+                    _state.RecordCycleMinutesOnly(r.UniqueId, estMinutes, cyclesPer6Months);
+                }
+            }
+
+            if (_cfg.EnableStaffReports.Value && TryMatchHumanClubRelation(r, out _))
+            {
+                var radarSnapshot = new Stage1Candidate
+                {
+                    Record = r,
+                    IsActiveLeague = isActiveLeague,
+                    IsOnActiveLoan = isOnActiveLoan,
+                    EffectiveRating = effRtg,
+                    IsHumanClubRadarOnly = true
+                };
+                _lastHumanClubCandidates.Add(radarSnapshot);
+
+                if (!enqueued)
+                {
+                    _candidateQueue.Enqueue(radarSnapshot);
+                }
             }
         }
 
@@ -1140,17 +1174,54 @@ internal sealed class InteropBridge
         if (busyCount == 0 && _candidateQueue.Count == 0)
         {
             _phase = ScanPhase.Idle;
-            _state.Save();
+            _cycleStopwatch.Stop();
 
-            if (_cfg.EnableStaffReports.Value && _cycleReportBuffer.Count > 0)
+            if (_isRadarOnlyRefresh)
             {
-                Plugin.ReportStore.AddCycleEntries(_cycleReportBuffer, _cfg.WriteStaffReportTextFile.Value);
-                Plugin.Overlay?.NotifyNewReports(_cycleReportBuffer.Count);
+                _isRadarOnlyRefresh = false;
+                if (_cfg.EnableStaffReports.Value)
+                    Plugin.ReportStore.SetRadarSnapshot(_currentDateStr, _cycleRadarBuffer);
+                Plugin.Log.LogInfo($"[DynamicPotential] Club Radar refreshed in {_cycleStopwatch.Elapsed.TotalSeconds:F2}s ({_cycleRadarBuffer.Count} flagged players).");
+                return;
             }
 
-            _cycleStopwatch.Stop();
-            Plugin.Log.LogInfo($"[DynamicPotential] <<< Cycle #{_state.EvaluationCycleCount} completed in {_cycleStopwatch.Elapsed.TotalSeconds:F2}s ({_currentDateStr}): evaluated={_evaluatedPlayers}, grown={_grownPlayers}, decayed={_decayedPlayers}, clubReports={_cycleReportBuffer.Count}.");
+            _state.Save();
+
+            if (_cfg.EnableStaffReports.Value)
+            {
+                Plugin.ReportStore.SetRadarSnapshot(_currentDateStr, _cycleRadarBuffer);
+                if (_cycleReportBuffer.Count > 0)
+                {
+                    Plugin.ReportStore.AddCycleEntries(_cycleReportBuffer, _cfg.WriteStaffReportTextFile.Value);
+                    Plugin.Overlay?.NotifyNewReports(_cycleReportBuffer.Count);
+                }
+            }
+
+            Plugin.Log.LogInfo($"[DynamicPotential] <<< Cycle #{_state.EvaluationCycleCount} completed in {_cycleStopwatch.Elapsed.TotalSeconds:F2}s ({_currentDateStr}): evaluated={_evaluatedPlayers}, grown={_grownPlayers}, decayed={_decayedPlayers}, clubReports={_cycleReportBuffer.Count}, clubRadar={_cycleRadarBuffer.Count}.");
         }
+    }
+
+    public bool RequestRadarRefresh()
+    {
+        if (_phase != ScanPhase.Idle || !_slotsInitialized || _lastHumanClubCandidates.Count == 0)
+            return false;
+
+        _cycleStopwatch.Restart();
+        _isRadarOnlyRefresh = true;
+        _cycleRadarBuffer.Clear();
+        _candidateQueue.Clear();
+
+        for (int i = 0; i < DetailSlotCount; i++)
+        {
+            _detailSlots[i].Busy = false;
+            _detailSlots[i].WaitingWriteFlush = false;
+        }
+
+        foreach (var cand in _lastHumanClubCandidates)
+            _candidateQueue.Enqueue(cand);
+
+        _phase = ScanPhase.Stage2bEvaluatePlayers;
+        return true;
     }
 
     private bool EvaluateAndApplyDetailSlot(DetailSlot dSlot)
@@ -1215,45 +1286,87 @@ internal sealed class InteropBridge
             YouthFacilityRating = youthFac
         };
 
-        var hist = _state.GetOrCreate(r.UniqueId, snap.SeasonMinutes);
-        var decision = DynamicPotentialEvaluator.Evaluate(in snap, hist, _cfg, _rng);
+        bool paWritten = false;
+        int finalPa = snap.PA;
+        PlayerHistoryEntry? hist = null;
 
-        if (decision.Delta != 0 && dSlot.PropKeys.TryGetValue("PlayerPotentialAbility", out var paKey))
+        if (!cand.IsHumanClubRadarOnly)
         {
-            _bindings!.Set(ref paKey, TypedValue.Create(decision.NewPA), Bindings.SetFlags.UpdateHandler);
+            hist = _state.GetOrCreate(r.UniqueId, snap.SeasonMinutes);
+            var decision = DynamicPotentialEvaluator.Evaluate(in snap, hist, _cfg, _rng);
 
-            if (decision.Delta > 0) _grownPlayers++;
-            else _decayedPlayers++;
-
-            if (_cfg.EnableStaffReports.Value && TryMatchHumanClubRelation(r, out var relation))
+            if (decision.Delta != 0 && dSlot.PropKeys.TryGetValue("PlayerPotentialAbility", out var paKey))
             {
-                float effectiveFac = snap.Age <= 19 && snap.YouthFacilityRating > 0
-                    ? (snap.TrainingFacilityRating + snap.YouthFacilityRating) * 0.5f
-                    : snap.TrainingFacilityRating;
+                _bindings!.Set(ref paKey, TypedValue.Create(decision.NewPA), Bindings.SetFlags.UpdateHandler);
+                paWritten = true;
+                finalPa = decision.NewPA;
 
-                _cycleReportBuffer.Add(StaffReportStore.BuildReportEntry(
-                    _currentDateStr,
-                    _state.EvaluationCycleCount,
-                    snap.UniqueId,
-                    snap.Name,
-                    snap.Age,
-                    relation,
-                    snap.CA,
-                    decision.OldPA,
-                    decision.NewPA,
-                    snap.AverageRating,
-                    snap.SeasonMinutes,
-                    snap.DaysMissedThisSeason,
-                    effectiveFac,
-                    decision.Reason,
-                    _assistantManagerName));
+                if (decision.Delta > 0) _grownPlayers++;
+                else _decayedPlayers++;
+
+                if (_cfg.EnableStaffReports.Value && TryMatchHumanClubRelation(r, out var relation))
+                {
+                    float effectiveFac = snap.Age <= 19 && snap.YouthFacilityRating > 0
+                        ? (snap.TrainingFacilityRating + snap.YouthFacilityRating) * 0.5f
+                        : snap.TrainingFacilityRating;
+
+                    _cycleReportBuffer.Add(StaffReportStore.BuildReportEntry(
+                        _currentDateStr,
+                        _state.EvaluationCycleCount,
+                        snap.UniqueId,
+                        snap.Name,
+                        snap.Age,
+                        relation,
+                        snap.CA,
+                        decision.OldPA,
+                        decision.NewPA,
+                        snap.AverageRating,
+                        snap.SeasonMinutes,
+                        snap.DaysMissedThisSeason,
+                        effectiveFac,
+                        decision.Reason,
+                        _assistantManagerName));
+                }
+
+                RecordAuditChange(in snap, in decision);
             }
-
-            RecordAuditChange(in snap, in decision);
-            return true;
+        }
+        else
+        {
+            _state.TryGet(r.UniqueId, out hist);
         }
 
-        return false;
+        if (_cfg.EnableStaffReports.Value && TryMatchHumanClubRelation(r, out var radarRelation))
+        {
+            var radarSnap = snap;
+            radarSnap.PA = finalPa;
+
+            if (DynamicPotentialEvaluator.TryClassifyRadar(in radarSnap, hist, _cfg, out var rStatus, out var rTag, out var rSummary))
+            {
+                int deltaM = hist != null
+                    ? Math.Max(0, radarSnap.SeasonMinutes - hist.LastSeasonMinutes)
+                    : Math.Min(radarSnap.SeasonMinutes, 200);
+
+                _cycleRadarBuffer.Add(new ClubRadarEntry
+                {
+                    UniqueId = radarSnap.UniqueId,
+                    PlayerName = radarSnap.Name,
+                    Age = radarSnap.Age,
+                    Relation = radarRelation,
+                    Status = rStatus,
+                    Tag = rTag,
+                    Summary = rSummary,
+                    AvgRating = radarSnap.AverageRating,
+                    SeasonMinutes = radarSnap.SeasonMinutes,
+                    DeltaMinutes = deltaM,
+                    DaysMissed = radarSnap.DaysMissedThisSeason,
+                    CA = radarSnap.CA,
+                    PA = radarSnap.PA
+                });
+            }
+        }
+
+        return paWritten;
     }
 
     private bool TryMatchHumanClubRelation(Stage1Record r, out PlayerClubRelation relation)
