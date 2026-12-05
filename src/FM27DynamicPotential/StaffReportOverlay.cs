@@ -333,7 +333,7 @@ internal sealed class StaffReportOverlay : MonoBehaviour
 
         string keyName = GetToggleKeyLabel();
 
-        GUI.Label(new Rect(x + 12f, y + 8f, w - 44f, 22f), new GUIContent("Staff Development Report"), _styleToastTitle!);
+        GUI.Label(new Rect(x + 12f, y + 8f, w - 44f, 22f), new GUIContent("Player Development Report"), _styleToastTitle!);
         GUI.Label(
             new Rect(x + 12f, y + 30f, w - 44f, 22f),
             new GUIContent($"{_toastNewCount} new club update(s) • Click or press {keyName}"),
@@ -356,7 +356,7 @@ internal sealed class StaffReportOverlay : MonoBehaviour
         var store = Plugin.ReportStore;
 
         // Header + Top View Tabs
-        GUI.Label(new Rect(x + 16f, y + 8f, w - 290f, 24f), new GUIContent($"{store.ClubName} — Staff Development"), _styleTitle!);
+        GUI.Label(new Rect(x + 16f, y + 8f, w - 290f, 24f), new GUIContent($"{store.ClubName} — Player Development"), _styleTitle!);
         GUI.Label(new Rect(x + 16f, y + 32f, w - 290f, 20f), new GUIContent($"From: {store.AssistantName}"), _styleSubtitle!);
 
         _tabReportsRect = new Rect(x + w - 268f, y + 14f, 94f, 28f);
