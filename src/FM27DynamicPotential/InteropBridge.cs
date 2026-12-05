@@ -111,6 +111,7 @@ internal sealed class InteropBridge
     private sealed class DetailSlot
     {
         public Bindings.Key PersonKey;
+        public Bindings.Key TeamNameKey;
         public readonly Dictionary<string, Bindings.Key> PropKeys = new();
 
         public bool Busy;
@@ -406,6 +407,8 @@ internal sealed class InteropBridge
                         _keyListeners[pk.m_key] = _ => OnDetailSlotAnchorReceived(captured);
                     }
                 }
+                var teamKey = BindChildProperty(ref dSlot.PersonKey, "Team", owner);
+                dSlot.TeamNameKey = BindChildProperty(ref teamKey, "Name", owner);
                 _detailSlots[i] = dSlot;
             }
 
@@ -1246,7 +1249,10 @@ internal sealed class InteropBridge
             : totalApps * 75;
 
         int gkAbility = ReadInt(GetProp("AbilityGoalkeeper"));
-        string posStr = ReadString(GetProp("PositionCombinedString"));
+        string posStr = CleanPersonName(ReadString(GetProp("PositionCombinedString")), 0);
+        if (posStr.StartsWith("Player#", StringComparison.Ordinal)) posStr = "";
+        string teamName = CleanPersonName(ReadString(_bindings!.Get(ref dSlot.TeamNameKey)), 0);
+        if (teamName.StartsWith("Player#", StringComparison.Ordinal)) teamName = "";
 
         int trainFac = 0;
         int youthFac = 0;
@@ -1325,7 +1331,9 @@ internal sealed class InteropBridge
                         snap.DaysMissedThisSeason,
                         effectiveFac,
                         decision.Reason,
-                        _assistantManagerName));
+                        _assistantManagerName,
+                        teamName,
+                        posStr));
                 }
 
                 RecordAuditChange(in snap, in decision);
@@ -1361,7 +1369,9 @@ internal sealed class InteropBridge
                     DeltaMinutes = deltaM,
                     DaysMissed = radarSnap.DaysMissedThisSeason,
                     CA = radarSnap.CA,
-                    PA = radarSnap.PA
+                    PA = radarSnap.PA,
+                    TeamName = teamName,
+                    Position = posStr
                 });
             }
         }

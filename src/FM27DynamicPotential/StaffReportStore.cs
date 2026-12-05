@@ -41,6 +41,8 @@ internal sealed class ClubRadarEntry
     public int DaysMissed { get; init; }
     public int CA { get; init; }
     public int PA { get; init; }
+    public string TeamName { get; init; } = "";
+    public string Position { get; init; } = "";
 }
 
 internal sealed class StaffReportEntry
@@ -63,6 +65,8 @@ internal sealed class StaffReportEntry
     public float FacilityRating { get; init; }
     public string AssistantName { get; init; } = "Coaching Staff";
     public bool IsRead { get; set; }
+    public string TeamName { get; init; } = "";
+    public string Position { get; init; } = "";
 }
 
 internal sealed class StaffReportStore
@@ -199,7 +203,9 @@ internal sealed class StaffReportStore
                             SeasonMinutes = mins,
                             FacilityRating = facRtg,
                             AssistantName = UnescapeField(cols[16]),
-                            IsRead = isRead
+                            IsRead = isRead,
+                            TeamName = cols.Length > 18 ? UnescapeField(cols[18]) : "",
+                            Position = cols.Length > 19 ? UnescapeField(cols[19]) : ""
                         });
                     }
 
@@ -267,7 +273,9 @@ internal sealed class StaffReportStore
         int injuredDays,
         float facilityRating,
         string reason,
-        string assistantName)
+        string assistantName,
+        string teamName,
+        string position)
     {
         int delta = newPa - oldPa;
         string reasonKey = ExtractReasonKey(reason);
@@ -303,7 +311,9 @@ internal sealed class StaffReportStore
             SeasonMinutes = seasonMinutes,
             FacilityRating = facilityRating,
             AssistantName = staff,
-            IsRead = false
+            IsRead = false,
+            TeamName = teamName,
+            Position = position
         };
     }
 
@@ -404,7 +414,9 @@ internal sealed class StaffReportStore
                   .Append(e.SeasonMinutes.ToString(CultureInfo.InvariantCulture)).Append('\t')
                   .Append(e.FacilityRating.ToString("F1", CultureInfo.InvariantCulture)).Append('\t')
                   .Append(EscapeField(e.AssistantName)).Append('\t')
-                  .Append(e.IsRead ? "1" : "0")
+                  .Append(e.IsRead ? "1" : "0").Append('\t')
+                  .Append(EscapeField(e.TeamName)).Append('\t')
+                  .Append(EscapeField(e.Position))
                   .AppendLine();
             }
 
@@ -500,7 +512,9 @@ internal sealed class StaffReportStore
                     DeltaMinutes = deltaM,
                     DaysMissed = daysMissed,
                     CA = ca,
-                    PA = pa
+                    PA = pa,
+                    TeamName = cols.Length > 13 ? UnescapeField(cols[13]) : "",
+                    Position = cols.Length > 14 ? UnescapeField(cols[14]) : ""
                 });
             }
         }
@@ -533,7 +547,9 @@ internal sealed class StaffReportStore
                   .Append(e.DeltaMinutes.ToString(CultureInfo.InvariantCulture)).Append('\t')
                   .Append(e.DaysMissed.ToString(CultureInfo.InvariantCulture)).Append('\t')
                   .Append(e.CA.ToString(CultureInfo.InvariantCulture)).Append('\t')
-                  .Append(e.PA.ToString(CultureInfo.InvariantCulture))
+                  .Append(e.PA.ToString(CultureInfo.InvariantCulture)).Append('\t')
+                  .Append(EscapeField(e.TeamName)).Append('\t')
+                  .Append(EscapeField(e.Position))
                   .AppendLine();
             }
 

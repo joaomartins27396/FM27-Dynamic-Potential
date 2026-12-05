@@ -548,16 +548,17 @@ internal sealed class StaffReportOverlay : MonoBehaviour
             : (e.ReasonKey.Contains("Catastrophic") ? _styleAccentRed! : _styleAccentAmber!);
         GUI.Box(new Rect(rect.x, rect.y, 4f, rect.height), _emptyContent!, accent);
 
-        string tag = FormatRelation(e.Relation);
+        string tag = FormatTeamBadge(e.Relation, e.TeamName);
         string unreadDot = e.IsRead ? "" : "[NEW] ";
+        string posBadge = string.IsNullOrWhiteSpace(e.Position) ? "" : $" [{e.Position}]";
 
         GUI.Label(
-            new Rect(rect.x + 12f, rect.y + 6f, rect.width - 170f, 20f),
-            new GUIContent($"{unreadDot}{e.PlayerName} ({e.Age}y) — {e.Headline}"),
+            new Rect(rect.x + 12f, rect.y + 6f, rect.width - 230f, 20f),
+            new GUIContent($"{unreadDot}{e.PlayerName} ({e.Age}y){posBadge} — {e.Headline}"),
             _styleCardTitle!);
 
         GUI.Label(
-            new Rect(rect.x + rect.width - 158f, rect.y + 6f, 148f, 20f),
+            new Rect(rect.x + rect.width - 218f, rect.y + 6f, 208f, 20f),
             new GUIContent($"{tag} • {e.GameDate}"),
             _styleCardMeta!);
 
@@ -591,15 +592,16 @@ internal sealed class StaffReportOverlay : MonoBehaviour
         };
         GUI.Box(new Rect(rect.x, rect.y, 4f, rect.height), _emptyContent!, accent);
 
-        string rel = FormatRelation(e.Relation);
+        string rel = FormatTeamBadge(e.Relation, e.TeamName);
+        string posBadge = string.IsNullOrWhiteSpace(e.Position) ? "" : $" [{e.Position}]";
 
         GUI.Label(
-            new Rect(rect.x + 12f, rect.y + 6f, rect.width - 220f, 20f),
-            new GUIContent($"{e.PlayerName} ({e.Age}y) — [{e.Tag}]"),
+            new Rect(rect.x + 12f, rect.y + 6f, rect.width - 265f, 20f),
+            new GUIContent($"{e.PlayerName} ({e.Age}y){posBadge} — [{e.Tag}]"),
             _styleCardTitle!);
 
         GUI.Label(
-            new Rect(rect.x + rect.width - 208f, rect.y + 6f, 198f, 20f),
+            new Rect(rect.x + rect.width - 253f, rect.y + 6f, 243f, 20f),
             new GUIContent($"{rel} • Avg {e.AvgRating:F2} • {e.SeasonMinutes}m"),
             _styleCardMeta!);
 
@@ -618,12 +620,14 @@ internal sealed class StaffReportOverlay : MonoBehaviour
         }
     }
 
-    private static string FormatRelation(PlayerClubRelation rel) => rel switch
+    private static string FormatTeamBadge(PlayerClubRelation rel, string teamName)
     {
-        PlayerClubRelation.LoanedOut => "Loaned Out",
-        PlayerClubRelation.LoanedIn => "Loaned In",
-        _ => "Club"
-    };
+        if (rel == PlayerClubRelation.LoanedOut)
+            return string.IsNullOrWhiteSpace(teamName) ? "Loaned Out" : $"Loaned Out ({teamName})";
+        if (rel == PlayerClubRelation.LoanedIn)
+            return string.IsNullOrWhiteSpace(teamName) ? "Loaned In" : $"Loaned In • {teamName}";
+        return string.IsNullOrWhiteSpace(teamName) ? "Club" : teamName;
+    }
 
     private string GetToggleKeyLabel() =>
         string.IsNullOrWhiteSpace(Plugin.ModCfg.ReportToggleKey.Value)
