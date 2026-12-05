@@ -8,6 +8,7 @@ using HarmonyLib;
 using SI.Bindable;
 using SI.Bindable.Reference.Core;
 using SI.Core;
+using UnityEngine.UIElements;
 
 namespace FM27DynamicPotential;
 
@@ -16,7 +17,7 @@ public class Plugin : BasePlugin
 {
     public const string PluginGuid = "com.fm27.dynamicpotential";
     public const string PluginName = "FM27 Dynamic Potential";
-    public const string PluginVersion = "2.0.0";
+    public const string PluginVersion = "2.2.0";
 
     internal static new ManualLogSource Log = null!;
     internal static Plugin Instance = null!;
@@ -25,6 +26,8 @@ public class Plugin : BasePlugin
 
     internal static ModConfig ModCfg = null!;
     internal static SaveStateTracker StateTracker = null!;
+    internal static StaffReportStore ReportStore = null!;
+    internal static StaffReportOverlay? Overlay;
     internal static InteropBridge Bridge = null!;
 
     private static bool _discoveryDumped;
@@ -36,6 +39,7 @@ public class Plugin : BasePlugin
 
         ModCfg = new ModConfig(Config);
         StateTracker = new SaveStateTracker(Paths.BepInExRootPath);
+        ReportStore = new StaffReportStore(Paths.BepInExRootPath);
         Bridge = new InteropBridge(ModCfg, StateTracker, Paths.BepInExRootPath);
 
         if (!ModCfg.EnableMod.Value)
@@ -46,6 +50,8 @@ public class Plugin : BasePlugin
 
         var harmony = new Harmony(PluginGuid);
         harmony.PatchAll(typeof(InteropHooks));
+
+        Overlay = AddComponent<StaffReportOverlay>();
 
         Log.LogInfo($"{PluginName} v{PluginVersion} loaded successfully.");
     }
@@ -132,6 +138,22 @@ internal static class InteropHooks
             Plugin.Log.LogInfo("InteropDataHandler captured.");
         }
     }
+
+    [HarmonyPatch(typeof(PanelEventHandler), nameof(PanelEventHandler.OnPointerDown))]
+    [HarmonyPrefix]
+    private static bool BlockUnderlyingPointerDown() => Plugin.Overlay == null || !Plugin.Overlay.IsPointerOverOverlay();
+
+    [HarmonyPatch(typeof(PanelEventHandler), nameof(PanelEventHandler.OnPointerUp))]
+    [HarmonyPrefix]
+    private static bool BlockUnderlyingPointerUp() => Plugin.Overlay == null || !Plugin.Overlay.IsPointerOverOverlay();
+
+    [HarmonyPatch(typeof(PanelEventHandler), nameof(PanelEventHandler.OnPointerClick))]
+    [HarmonyPrefix]
+    private static bool BlockUnderlyingPointerClick() => Plugin.Overlay == null || !Plugin.Overlay.IsPointerOverOverlay();
+
+    [HarmonyPatch(typeof(PanelEventHandler), nameof(PanelEventHandler.OnScroll))]
+    [HarmonyPrefix]
+    private static bool BlockUnderlyingScroll() => Plugin.Overlay == null || !Plugin.Overlay.IsPointerOverOverlay();
 
     [HarmonyPatch(typeof(Bindings), nameof(Bindings.SetInternal))]
     [HarmonyPostfix]

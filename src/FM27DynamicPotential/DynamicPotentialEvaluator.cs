@@ -152,7 +152,7 @@ internal static class DynamicPotentialEvaluator
                     else if (cfg.EnableFlopDecay.Value &&
                              history.SixMonthMinutesAccumulator >= 500 &&
                              p.AverageRating > 0.1f &&
-                             p.AverageRating < cfg.FlopMaxRating.Value)
+                             p.AverageRating <= cfg.FlopMaxRating.Value)
                     {
                         double prob = Math.Clamp(0.50 * facDecayMult, 0.15, 0.85);
                         if (rng.NextDouble() <= prob)
@@ -250,14 +250,25 @@ internal static class DynamicPotentialEvaluator
         int gap = p.PA - p.CA;
         bool nearCeiling = gap <= cfg.NearCeilingMaxGap.Value || p.CA >= (int)(p.PA * 0.85f);
 
-        // Caminho 1 (Proximidade do Teto) vs Caminho 2 (Rendimento Excecional / Yamal / Empréstimo)
+        // Caminho 1 (Proximidade do Teto) vs Caminho 2 (Rendimento Excecional / Yamal / Empréstimo) vs Caminho 3 (Ironman)
         bool qualifiesPath1 = nearCeiling && p.AverageRating >= cfg.MinRatingNearCeiling.Value;
         float breakoutThreshold = p.Age <= 17
             ? cfg.MinRatingProdigyU17.Value
             : (p.Age <= 25 ? cfg.MinRatingBreakoutU25.Value : cfg.MinRatingBreakout26To27.Value);
         bool qualifiesPath2 = p.Age <= maxGrowthAge && p.AverageRating >= breakoutThreshold;
 
-        if (!qualifiesPath1 && !qualifiesPath2)
+        int effectiveHighCycleMins = GetEffectiveHighCycleMinutes(cfg);
+        int extremeCycleMins = (int)Math.Round(effectiveHighCycleMins * 1.25f);
+
+        bool qualifiesIronman = cfg.EnableWorkloadBonus.Value &&
+                                !qualifiesPath1 &&
+                                !qualifiesPath2 &&
+                                nearCeiling &&
+                                p.Age <= maxGrowthAge &&
+                                p.AverageRating >= cfg.IronmanMinRating.Value &&
+                                (p.SeasonMinutes >= cfg.IronmanSeasonMinutes.Value || deltaMinutes >= effectiveHighCycleMins);
+
+        if (!qualifiesPath1 && !qualifiesPath2 && !qualifiesIronman)
             return 0;
 
         // Soft Cap para PA muito alto
@@ -268,7 +279,12 @@ internal static class DynamicPotentialEvaluator
 
         // Plasticidade base por faixa etária (ciclo bimestral de 60 dias)
         float baseMin, baseMax;
-        if (p.Age <= 21)
+        if (qualifiesIronman)
+        {
+            baseMin = 1.0f;
+            baseMax = 2.5f;
+        }
+        else if (p.Age <= 21)
         {
             baseMin = 1.5f;
             baseMax = qualifiesPath1 && qualifiesPath2 ? 5.5f : 4.5f;
@@ -284,8 +300,32 @@ internal static class DynamicPotentialEvaluator
             baseMax = 2.2f;
         }
 
-        float ratingExcess = Math.Max(0f, p.AverageRating - (qualifiesPath1 ? cfg.MinRatingNearCeiling.Value : breakoutThreshold));
-        float ratingFactor = 1.0f + Math.Min(0.65f, ratingExcess * 1.4f);
+        float ratingFactor;
+        if (qualifiesIronman)
+        {
+            ratingFactor = 0.72f;
+        }
+        else
+        {
+            float ratingExcess = Math.Max(0f, p.AverageRating - (qualifiesPath1 ? cfg.MinRatingNearCeiling.Value : breakoutThreshold));
+            ratingFactor = 1.0f + Math.Min(0.65f, ratingExcess * 1.4f);
+        }
+
+        float effortMult = 1.0f;
+        double effortProbBonus = 0.0;
+        if (cfg.EnableWorkloadBonus.Value && p.AverageRating >= cfg.IronmanMinRating.Value)
+        {
+            if (deltaMinutes >= extremeCycleMins)
+            {
+                effortMult = 1.20f;
+                effortProbBonus = 0.08;
+            }
+            else if (deltaMinutes >= effectiveHighCycleMins)
+            {
+                effortMult = 1.12f;
+                effortProbBonus = 0.05;
+            }
+        }
 
         int det = GetOrDefault(p.Determination, 11);
         int prof = GetOrDefault(p.Professionalism, 11);
@@ -304,23 +344,163 @@ internal static class DynamicPotentialEvaluator
 
         float facProbMult = Math.Clamp(1.0f + (facGrowthMult - 1.0f) * 0.6f, 0.85f, 1.15f);
         double triggerChance = Math.Clamp(
-            0.55 * personalityMult * softCapMult * ratingFactor * Math.Min(1.0f, minutesFactor + 0.15f) * facProbMult,
+            0.55 * personalityMult * softCapMult * ratingFactor * Math.Min(1.0f, minutesFactor + 0.15f) * facProbMult + effortProbBonus,
             0.08,
-            0.88);
+            0.90);
 
         if (rng.NextDouble() > triggerChance)
             return 0;
 
         double rawRoll = baseMin + rng.NextDouble() * (baseMax - baseMin);
-        int gain = (int)Math.Round(rawRoll * personalityMult * softCapMult * ratingFactor * minutesFactor * facGrowthMult);
+        int gain = (int)Math.Round(rawRoll * personalityMult * softCapMult * ratingFactor * minutesFactor * facGrowthMult * effortMult);
         gain = Math.Clamp(Math.Max(1, gain), 1, cfg.MaxPAIncreasePerCycle.Value);
 
-        string pathTag = qualifiesPath1 && !qualifiesPath2
-            ? "NearCeiling"
-            : (p.Age <= 17 ? "ProdigyU17" : "Breakout");
+        string pathTag = qualifiesIronman
+            ? "Ironman"
+            : (qualifiesPath1 && !qualifiesPath2
+                ? "NearCeiling"
+                : (p.Age <= 17 ? "ProdigyU17" : "Breakout"));
         string facTag = cfg.EnableFacilitiesModifier.Value ? $",Fac={effFacility:F0}" : "";
         reason = $"{pathTag}(rtg={p.AverageRating:F2},min={p.SeasonMinutes},+{deltaMinutes}m{facTag})";
         return gain;
+    }
+
+    private static int GetEffectiveHighCycleMinutes(ModConfig cfg)
+    {
+        float periodScale = Math.Clamp(cfg.EvaluationPeriodDays.Value / 60f, 0.25f, 3.0f);
+        return Math.Max(
+            cfg.MinCycleDeltaMinutesForGrowth.Value,
+            (int)Math.Round(cfg.HighEffortCycleMinutes.Value * periodScale));
+    }
+
+    public static bool TryClassifyRadar(
+        in PlayerSnapshot p,
+        PlayerHistoryEntry? history,
+        ModConfig cfg,
+        out RadarStatus status,
+        out string tag,
+        out string summary)
+    {
+        status = RadarStatus.TrendingUp;
+        tag = "";
+        summary = "";
+
+        if (p.IsRetired || p.PA <= 0 || p.CA <= 0 || p.Age < 16 || p.Age > 29)
+            return false;
+
+        if (!p.IsActiveLeague && !p.IsOnActiveLoan)
+            return false;
+
+        int deltaMinutes = history != null
+            ? Math.Max(0, p.SeasonMinutes - history.LastSeasonMinutes)
+            : Math.Min(p.SeasonMinutes, 200);
+        int sixMonthMins = history != null
+            ? Math.Max(p.SeasonMinutes, history.SixMonthMinutesAccumulator)
+            : p.SeasonMinutes;
+
+        int maxGrowthAge = p.IsGoalkeeper ? 29 : 27;
+        int gap = p.PA - p.CA;
+        bool nearCeiling = gap <= cfg.NearCeilingMaxGap.Value || p.CA >= (int)(p.PA * 0.85f);
+        float breakoutThreshold = p.Age <= 17
+            ? cfg.MinRatingProdigyU17.Value
+            : (p.Age <= 25 ? cfg.MinRatingBreakoutU25.Value : cfg.MinRatingBreakout26To27.Value);
+
+        int effectiveHighCycleMins = GetEffectiveHighCycleMinutes(cfg);
+        bool meetsIronman = cfg.EnableWorkloadBonus.Value &&
+                            nearCeiling &&
+                            p.AverageRating >= cfg.IronmanMinRating.Value &&
+                            (p.SeasonMinutes >= cfg.IronmanSeasonMinutes.Value || deltaMinutes >= effectiveHighCycleMins);
+
+        bool meetsGrowthRating = (nearCeiling && p.AverageRating >= cfg.MinRatingNearCeiling.Value) ||
+                                 p.AverageRating >= breakoutThreshold ||
+                                 meetsIronman;
+
+        if (p.Age <= maxGrowthAge && p.PA < 200 && p.AverageRating > 0.1f && meetsGrowthRating)
+        {
+            string rtg = p.AverageRating.ToString("F2", System.Globalization.CultureInfo.InvariantCulture);
+            float requiredRatingVal = nearCeiling && p.AverageRating >= cfg.MinRatingNearCeiling.Value
+                ? cfg.MinRatingNearCeiling.Value
+                : (p.AverageRating >= breakoutThreshold ? breakoutThreshold : cfg.IronmanMinRating.Value);
+            string reqRtg = requiredRatingVal.ToString("F2", System.Globalization.CultureInfo.InvariantCulture);
+            int needSeason = Math.Max(0, cfg.MinSeasonMinutesForGrowth.Value - p.SeasonMinutes);
+            int needCycle = Math.Max(0, cfg.MinCycleDeltaMinutesForGrowth.Value - deltaMinutes);
+
+            if (p.SeasonMinutes >= cfg.MinSeasonMinutesForGrowth.Value)
+            {
+                status = RadarStatus.TrendingUp;
+                if (needCycle == 0)
+                {
+                    tag = meetsIronman && p.AverageRating < cfg.MinRatingNearCeiling.Value ? "Ironman" : "On Track";
+                    summary = $"On track ({rtg} avg >= {reqRtg}, {p.SeasonMinutes}m). Maintain form until the next evaluation for a potential boost.";
+                }
+                else
+                {
+                    tag = "In Window";
+                    summary = $"Needs {needCycle} more cycle mins with avg rating >= {reqRtg} (currently {rtg} avg, {p.SeasonMinutes}m) to remain eligible for a boost.";
+                }
+                return true;
+            }
+
+            if (p.SeasonMinutes >= 90)
+            {
+                status = RadarStatus.NeedsMinutes;
+                tag = "Needs Minutes";
+                int neededMins = Math.Max(needSeason, needCycle);
+                summary = $"Needs at least {neededMins} more mins with avg rating >= {reqRtg} (currently {rtg} avg, {p.SeasonMinutes}m) to unlock a potential boost.";
+                return true;
+            }
+        }
+
+        if ((p.IsGoalkeeper && cfg.GoalkeepersImmuneToDecay.Value) || p.PA <= p.CA)
+            return false;
+
+        int injTier = history?.PenalizedInjuryTierThisSeason ?? 0;
+        if (p.Age < 18)
+        {
+            if (p.DaysMissedThisSeason >= Math.Max(60, cfg.CatastrophicInjuryDays.Value - 30) && injTier < 2)
+            {
+                status = RadarStatus.InjuryRisk;
+                tag = "Medical Alert";
+                summary = $"Extended layoff ({p.DaysMissedThisSeason} days missed) is approaching catastrophic risk for a youth player's ceiling.";
+                return true;
+            }
+        }
+        else if (p.DaysMissedThisSeason >= Math.Max(60, cfg.SevereInjuryDays.Value - 20) && injTier < 1)
+        {
+            status = RadarStatus.InjuryRisk;
+            tag = "Medical Alert";
+            summary = $"Prolonged injury spell ({p.DaysMissedThisSeason} days missed) puts his maximum potential at risk.";
+            return true;
+        }
+
+        if (p.Age >= cfg.MinAgeForInactivityDecay.Value && p.Age <= cfg.MaxAgeForInactivityDecay.Value)
+        {
+            if (sixMonthMins < cfg.MinMinutesPer6Months.Value &&
+                p.DaysMissedThisSeason < 60 &&
+                (p.AverageRating <= 0.1f || p.AverageRating < cfg.ProtectedSubMinRating.Value))
+            {
+                status = RadarStatus.StagnationRisk;
+                tag = "Low Minutes";
+                int missing6M = Math.Max(1, cfg.MinMinutesPer6Months.Value - sixMonthMins);
+                summary = $"Needs at least {missing6M} more mins (6-month min: {cfg.MinMinutesPer6Months.Value}m) or a loan to avoid potential stagnation.";
+                return true;
+            }
+
+            if (cfg.EnableFlopDecay.Value &&
+                sixMonthMins >= 500 &&
+                p.AverageRating > 0.1f &&
+                p.AverageRating <= cfg.FlopMaxRating.Value)
+            {
+                string rtg = p.AverageRating.ToString("F2", System.Globalization.CultureInfo.InvariantCulture);
+                string flopMax = cfg.FlopMaxRating.Value.ToString("F2", System.Globalization.CultureInfo.InvariantCulture);
+                status = RadarStatus.FormRisk;
+                tag = "Form Alert";
+                summary = $"Disastrous form ({rtg} avg <= {flopMax} over {sixMonthMins}m). Needs rating > {flopMax} to avoid potential loss.";
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static int EvaluateUnloadedInternationalMicroBuff(

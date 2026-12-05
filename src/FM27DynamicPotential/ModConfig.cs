@@ -24,6 +24,10 @@ internal sealed class ModConfig
     public ConfigEntry<int> MinSeasonMinutesForGrowth { get; }
     public ConfigEntry<int> MinCycleDeltaMinutesForGrowth { get; }
     public ConfigEntry<int> MaxPAIncreasePerCycle { get; }
+    public ConfigEntry<bool> EnableWorkloadBonus { get; }
+    public ConfigEntry<int> HighEffortCycleMinutes { get; }
+    public ConfigEntry<int> IronmanSeasonMinutes { get; }
+    public ConfigEntry<float> IronmanMinRating { get; }
 
     // Decay (Descida de PA)
     public ConfigEntry<int> MinAgeForInactivityDecay { get; }
@@ -44,6 +48,16 @@ internal sealed class ModConfig
     public ConfigEntry<bool> EnableFacilitiesModifier { get; }
     public ConfigEntry<float> FacilitiesGrowthImpact { get; }
     public ConfigEntry<float> FacilitiesDecayProtection { get; }
+
+    // In-Game Staff Reports
+    public ConfigEntry<bool> EnableStaffReports { get; }
+    public ConfigEntry<bool> ShowInGameNotification { get; }
+    public ConfigEntry<string> ReportToggleKey { get; }
+    public ConfigEntry<bool> ShowExactNumbersInReport { get; }
+    public ConfigEntry<bool> IncludeLoanedOutPlayers { get; }
+    public ConfigEntry<bool> IncludeLoanedInPlayers { get; }
+    public ConfigEntry<int> NotificationDurationSeconds { get; }
+    public ConfigEntry<bool> WriteStaffReportTextFile { get; }
 
     // Safety
     public ConfigEntry<bool> AllowDecayBelowCA { get; }
@@ -82,6 +96,14 @@ internal sealed class ModConfig
             "Minimum minutes played since the previous evaluation cycle to avoid rewarding stale matches repeatedly.");
         MaxPAIncreasePerCycle = cfg.Bind("Growth", "MaxPAIncreasePerCycle", 8,
             "Maximum PA increase allowed in a single evaluation cycle.");
+        EnableWorkloadBonus = cfg.Bind("Growth", "EnableWorkloadBonus", true,
+            "Rewards players with very high match minutes during the evaluation period or season (Ironman/effort bonus).");
+        HighEffortCycleMinutes = cfg.Bind("Growth", "HighEffortCycleMinutes", 540,
+            "Cycle delta minutes (for a 60-day cycle, ~6 full matches; scaled automatically with EvaluationPeriodDays) to trigger the cycle effort bonus.");
+        IronmanSeasonMinutes = cfg.Bind("Growth", "IronmanSeasonMinutes", 2400,
+            "Season minutes threshold (~27 full matches) to qualify for the Ironman near-ceiling rating tolerance.");
+        IronmanMinRating = cfg.Bind("Growth", "IronmanMinRating", 6.95f,
+            "Minimum average rating required for Ironman/high-workload near-ceiling eligibility (prevents rewarding poor form).");
 
         MinAgeForInactivityDecay = cfg.Bind("Decay", "MinAgeForInactivityDecay", 20,
             "Minimum age to penalize lack of competitive minutes or flop form (U19 players are protected).");
@@ -93,8 +115,8 @@ internal sealed class ModConfig
             "Minimum average rating that fully protects good substitutes/rotation players from inactivity decay.");
         EnableFlopDecay = cfg.Bind("Decay", "EnableFlopDecay", true,
             "Enables mild probabilistic decay for 20-25 year old players with heavy minutes (>=500m) and disastrous form.");
-        FlopMaxRating = cfg.Bind("Decay", "FlopMaxRating", 6.40f,
-            "Average rating below which a player with >=500 half-year minutes may suffer mild flop decay.");
+        FlopMaxRating = cfg.Bind("Decay", "FlopMaxRating", 6.00f,
+            "Average rating at or below which a player with >=500 half-year minutes may suffer mild flop decay.");
         SevereInjuryDays = cfg.Bind("Decay", "SevereInjuryDays", 120,
             "Season days lost to trigger severe injury decay check (probabilistic, once per season).");
         CatastrophicInjuryDays = cfg.Bind("Decay", "CatastrophicInjuryDays", 180,
@@ -113,6 +135,23 @@ internal sealed class ModConfig
             "Weight of club facilities on PA growth (1.0 = default: 0.78x..1.25x).");
         FacilitiesDecayProtection = cfg.Bind("Facilities", "FacilitiesDecayProtection", 1.0f,
             "Weight of club facilities protection against PA decay (1.0 = default: up to -42% risk/loss at level 20 clubs).");
+
+        EnableStaffReports = cfg.Bind("Reports", "EnableStaffReports", true,
+            "Enables in-game Staff Development Reports for players at your managed club.");
+        ShowInGameNotification = cfg.Bind("Reports", "ShowInGameNotification", true,
+            "Displays a discreet on-screen notification badge when new club reports arrive after an evaluation cycle.");
+        ReportToggleKey = cfg.Bind("Reports", "ReportToggleKey", "F9",
+            "Keyboard shortcut to open or close the in-game Staff Development Report panel.");
+        ShowExactNumbersInReport = cfg.Bind("Reports", "ShowExactNumbersInReport", false,
+            "If true, includes exact OldPA -> NewPA values in the report (false preserves FM fog-of-war).");
+        IncludeLoanedOutPlayers = cfg.Bind("Reports", "IncludeLoanedOutPlayers", true,
+            "Includes your club's players currently out on loan in the Staff Development Report.");
+        IncludeLoanedInPlayers = cfg.Bind("Reports", "IncludeLoanedInPlayers", true,
+            "Includes players currently loaned in to your club in the Staff Development Report.");
+        NotificationDurationSeconds = cfg.Bind("Reports", "NotificationDurationSeconds", 15,
+            "Seconds the notification badge stays visible before auto-hiding (0 = stay visible until dismissed).");
+        WriteStaffReportTextFile = cfg.Bind("Reports", "WriteStaffReportTextFile", false,
+            "Also exports a human-readable text summary of your club's reports to BepInEx/FM27DynamicPotential_StaffReport.txt.");
 
         AllowDecayBelowCA = cfg.Bind("Safety", "AllowDecayBelowCA", false,
             "Never allow PA < CA when false (strongly recommended to prevent artificial regression in FM's engine).");

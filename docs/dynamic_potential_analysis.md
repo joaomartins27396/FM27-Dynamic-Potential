@@ -63,7 +63,7 @@ A descida do `PA` é o contrapeso essencial para manter o mundo realista, mas **
 - **Proteção absoluta de bons suplentes:** qualquer jogador com `AverageRating >= 6.75` **nunca** sofre queda por inatividade.
 - **Quem avaliar:** Jogadores de campo em ligas ativas entre **20 e 25 anos** (Sub-19 totalmente protegidos).
 - **Inatividade extrema:** `< 200` minutos em **6 meses** e nota `< 6.75` (sem lesão prolongada) → probabilidade `70%` (`45%` se `Det + Prof >= 30`), penalidade suave `-1` a `-3`.
-- **Flop consistente (opcional):** `>= 500` min semestrais com nota `< 6.40` → probabilidade `50%`, penalidade `-1` a `-2`.
+- **Flop consistente (opcional):** `>= 500` min semestrais com nota `<= 6.00` → probabilidade `50%`, penalidade `-1` a `-2`.
 
 ### B. Lesões Graves (Suaves e Probabilísticas)
 - **Sub-18 (`16–17` anos):** protegidos contra lesões `< 180` dias (`>= 180d`: prob. `40%`, `-1` a `-2`).
@@ -91,3 +91,4 @@ Um save de FM pode conter **60.000+ jogadores** na base de dados. Na `v2.0.0`, o
 - **Passo 2 (Classificação de Ligas & Filtro em RAM):** deteta divisões ativas vs. não selecionadas e filtra apenas ~2.000–5.000 candidatos reais para a Fase 2.
 - **Passo 2.5 (Cache de Clubes — 32 *club-slots*):** lê `TrainingFacilityRating -> Rating` e `YouthFacilityRating -> Rating` apenas para os ~150–450 clubes únicos dos candidatos.
 - **Passo 3 (Fase 2 Detalhada — 32 *detail-slots*):** avalia e escreve `PlayerPotentialAbility` com `Bindings.SetFlags.UpdateHandler`, gravando 100% no `FM27DynamicPotential_Audit.csv`.
+- **Relatórios In-Game & Club Radar (`v2.1.0` / `v2.2.0`):** resolve o clube humano (`GameCurrentManagerClubTeam -> Club`) e o adjunto/melhor preparador (`AssistantManagerOrBestCoach -> Name`), filtrando apenas jogadores do clube humano (Plantel, B, Sub-19 e emprestados) para um *overlay* Unity IMGUI (`F9`, usando exclusivamente `GUI.Box`, `GUI.Label`, `Mouse.current` e `Keyboard.current`) com separadores `Reports` e `Club Radar` (`Trending Up`, `At Risk`, `Loans Only`, `Refresh` rápido) e persistência lateral em `<SaveKey>.reports.tsv` / `<SaveKey>.radar.tsv`. Inclui ainda o bónus de carga competitiva (`WorkloadBonus` / `Ironman`).
