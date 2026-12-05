@@ -152,7 +152,7 @@ internal static class DynamicPotentialEvaluator
                     else if (cfg.EnableFlopDecay.Value &&
                              history.SixMonthMinutesAccumulator >= 500 &&
                              p.AverageRating > 0.1f &&
-                             p.AverageRating < cfg.FlopMaxRating.Value)
+                             p.AverageRating <= cfg.FlopMaxRating.Value)
                     {
                         double prob = Math.Clamp(0.50 * facDecayMult, 0.15, 0.85);
                         if (rng.NextDouble() <= prob)
@@ -418,18 +418,25 @@ internal static class DynamicPotentialEvaluator
         if (p.Age <= maxGrowthAge && p.PA < 200 && p.AverageRating > 0.1f && meetsGrowthRating)
         {
             string rtg = p.AverageRating.ToString("F2", System.Globalization.CultureInfo.InvariantCulture);
+            float requiredRatingVal = nearCeiling && p.AverageRating >= cfg.MinRatingNearCeiling.Value
+                ? cfg.MinRatingNearCeiling.Value
+                : (p.AverageRating >= breakoutThreshold ? breakoutThreshold : cfg.IronmanMinRating.Value);
+            string reqRtg = requiredRatingVal.ToString("F2", System.Globalization.CultureInfo.InvariantCulture);
+            int needSeason = Math.Max(0, cfg.MinSeasonMinutesForGrowth.Value - p.SeasonMinutes);
+            int needCycle = Math.Max(0, cfg.MinCycleDeltaMinutesForGrowth.Value - deltaMinutes);
+
             if (p.SeasonMinutes >= cfg.MinSeasonMinutesForGrowth.Value)
             {
                 status = RadarStatus.TrendingUp;
-                if (deltaMinutes >= cfg.MinCycleDeltaMinutesForGrowth.Value)
+                if (needCycle == 0)
                 {
                     tag = meetsIronman && p.AverageRating < cfg.MinRatingNearCeiling.Value ? "Ironman" : "On Track";
-                    summary = $"Performing strongly ({rtg} avg, {p.SeasonMinutes} mins). Well positioned for a potential boost at the next evaluation.";
+                    summary = $"On track ({rtg} avg >= {reqRtg}, {p.SeasonMinutes}m). Maintain form until the next evaluation for a potential boost.";
                 }
                 else
                 {
                     tag = "In Window";
-                    summary = $"Strong season sample ({rtg} avg, {p.SeasonMinutes} mins). Keep playing regularly through this cycle to remain eligible for a boost.";
+                    summary = $"Needs {needCycle} more cycle mins with avg rating >= {reqRtg} (currently {rtg} avg, {p.SeasonMinutes}m) to remain eligible for a boost.";
                 }
                 return true;
             }
@@ -438,7 +445,8 @@ internal static class DynamicPotentialEvaluator
             {
                 status = RadarStatus.NeedsMinutes;
                 tag = "Needs Minutes";
-                summary = $"Impressing when selected ({rtg} avg, {p.SeasonMinutes} mins), but needs more game time to reach the season minimum.";
+                int neededMins = Math.Max(needSeason, needCycle);
+                summary = $"Needs at least {neededMins} more mins with avg rating >= {reqRtg} (currently {rtg} avg, {p.SeasonMinutes}m) to unlock a potential boost.";
                 return true;
             }
         }
@@ -473,19 +481,21 @@ internal static class DynamicPotentialEvaluator
             {
                 status = RadarStatus.StagnationRisk;
                 tag = "Low Minutes";
-                summary = $"Severe lack of competitive minutes (~{sixMonthMins}m over 6 months). Consider playing him or arranging a loan.";
+                int missing6M = Math.Max(1, cfg.MinMinutesPer6Months.Value - sixMonthMins);
+                summary = $"Needs at least {missing6M} more mins (6-month min: {cfg.MinMinutesPer6Months.Value}m) or a loan to avoid potential stagnation.";
                 return true;
             }
 
             if (cfg.EnableFlopDecay.Value &&
                 sixMonthMins >= 500 &&
                 p.AverageRating > 0.1f &&
-                p.AverageRating < cfg.FlopMaxRating.Value)
+                p.AverageRating <= cfg.FlopMaxRating.Value)
             {
                 string rtg = p.AverageRating.ToString("F2", System.Globalization.CultureInfo.InvariantCulture);
+                string flopMax = cfg.FlopMaxRating.Value.ToString("F2", System.Globalization.CultureInfo.InvariantCulture);
                 status = RadarStatus.FormRisk;
                 tag = "Form Alert";
-                summary = $"Struggling for form ({rtg} avg across {sixMonthMins} mins). Sustained poor displays risk lowering his ceiling.";
+                summary = $"Disastrous form ({rtg} avg <= {flopMax} over {sixMonthMins}m). Needs rating > {flopMax} to avoid potential loss.";
                 return true;
             }
         }

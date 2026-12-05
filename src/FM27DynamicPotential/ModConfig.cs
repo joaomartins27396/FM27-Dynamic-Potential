@@ -115,8 +115,8 @@ internal sealed class ModConfig
             "Minimum average rating that fully protects good substitutes/rotation players from inactivity decay.");
         EnableFlopDecay = cfg.Bind("Decay", "EnableFlopDecay", true,
             "Enables mild probabilistic decay for 20-25 year old players with heavy minutes (>=500m) and disastrous form.");
-        FlopMaxRating = cfg.Bind("Decay", "FlopMaxRating", 6.40f,
-            "Average rating below which a player with >=500 half-year minutes may suffer mild flop decay.");
+        FlopMaxRating = cfg.Bind("Decay", "FlopMaxRating", 6.00f,
+            "Average rating at or below which a player with >=500 half-year minutes may suffer mild flop decay.");
         SevereInjuryDays = cfg.Bind("Decay", "SevereInjuryDays", 120,
             "Season days lost to trigger severe injury decay check (probabilistic, once per season).");
         CatastrophicInjuryDays = cfg.Bind("Decay", "CatastrophicInjuryDays", 180,

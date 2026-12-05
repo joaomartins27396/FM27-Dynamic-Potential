@@ -12,7 +12,7 @@ A **BepInEx 6 (Unity IL2CPP)** plugin for **Football Manager 27** that introduce
   - **Minutes-Scaled & Workload Bonus (`Ironman`):** Playing time continuously scales growth (`0.40x` to `1.15x`) and requires fresh minutes since the last evaluation cycle (`>= 120` delta minutes). High-workload players playing near the maximum minutes in a cycle (`>= 540` mins in 60 days) receive an effort multiplier (`1.12x–1.20x`), while indispensable starters (`>= 2400` season mins) near their ceiling qualify with a slightly lower rating floor (`>= 6.95`).
 - **Fair & Probabilistic PA Decay**
   - **Protected Youth & Subs:** Under-19 players (`<= 19`) never lose PA from inactivity or poor form. Squad/rotation players (`20–25`) with `AvgRating >= 6.75` are fully protected from inactivity decay.
-  - **Inactivity & Flop Checks:** Only extreme lack of minutes over a 6-month window (`< 200` mins) or heavy minutes (`>= 500` mins) with disastrous form (`< 6.40`) trigger probabilistic decay checks—never guaranteed cliff drops.
+  - **Inactivity & Flop Checks:** Only extreme lack of minutes over a 6-month window (`< 200` mins) or heavy minutes (`>= 500` mins) with disastrous form (`<= 6.00`) trigger probabilistic decay checks—never guaranteed cliff drops.
   - **Severe & Catastrophic Injuries:** Extended layoffs (`>= 120` days / `>= 180` days) can probabilistically reduce PA (once per season per player), while keeping `PA >= CA` by default.
 - **Goalkeeper Protection**
   - Goalkeepers are **100% immune to PA decay** by default (`GoalkeepersImmuneToDecay = true`) and retain a late-bloomer growth window up to age **29**.

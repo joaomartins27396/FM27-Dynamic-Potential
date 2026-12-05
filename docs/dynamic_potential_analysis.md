@@ -63,7 +63,7 @@ A descida do `PA` é o contrapeso essencial para manter o mundo realista, mas **
 - **Proteção absoluta de bons suplentes:** qualquer jogador com `AverageRating >= 6.75` **nunca** sofre queda por inatividade.
 - **Quem avaliar:** Jogadores de campo em ligas ativas entre **20 e 25 anos** (Sub-19 totalmente protegidos).
 - **Inatividade extrema:** `< 200` minutos em **6 meses** e nota `< 6.75` (sem lesão prolongada) → probabilidade `70%` (`45%` se `Det + Prof >= 30`), penalidade suave `-1` a `-3`.
-- **Flop consistente (opcional):** `>= 500` min semestrais com nota `< 6.40` → probabilidade `50%`, penalidade `-1` a `-2`.
+- **Flop consistente (opcional):** `>= 500` min semestrais com nota `<= 6.00` → probabilidade `50%`, penalidade `-1` a `-2`.
 
 ### B. Lesões Graves (Suaves e Probabilísticas)
 - **Sub-18 (`16–17` anos):** protegidos contra lesões `< 180` dias (`>= 180d`: prob. `40%`, `-1` a `-2`).
