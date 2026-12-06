@@ -128,6 +128,10 @@ internal sealed class InteropBridge
         public Bindings.Key PersonKey;
         public Bindings.Key TeamNameKey;
         public Bindings.Key TeamShortNameKey;
+        public Bindings.Key AmbitionValKey;
+        public Bindings.Key ProfessionalismValKey;
+        public Bindings.Key DeterminationValKey;
+        public Bindings.Key InjuryPronenessValKey;
         public Bindings.Key TrainingRatingKey;
         public Bindings.Key TrainingWorkloadKey;
         public Bindings.Key TrainingLoadKey;
@@ -464,7 +468,21 @@ internal sealed class InteropBridge
                     {
                         _keyListeners[pk.m_key] = _ => OnDetailSlotAnchorReceived(captured);
                     }
+                    else if (propName == "AttributeAmbition")
+                    {
+                        dSlot.AmbitionValKey = BindChildProperty(ref pk, "PropertyValue", owner);
+                    }
+                    else if (propName == "AttributeProfessionalism")
+                    {
+                        dSlot.ProfessionalismValKey = BindChildProperty(ref pk, "PropertyValue", owner);
+                    }
+                    else if (propName == "InjuryProneness")
+                    {
+                        dSlot.InjuryPronenessValKey = BindChildProperty(ref pk, "PropertyValue", owner);
+                    }
                 }
+                var detAttrKey = BindChildProperty(ref dSlot.PersonKey, "AttributeDetermination", owner);
+                dSlot.DeterminationValKey = BindChildProperty(ref detAttrKey, "PropertyValue", owner);
                 var teamKey = BindChildProperty(ref dSlot.PersonKey, "Team", owner);
                 dSlot.TeamNameKey = BindChildProperty(ref teamKey, "Name", owner);
                 dSlot.TeamShortNameKey = BindChildProperty(ref teamKey, "ShortDisplayName", owner);
@@ -1536,6 +1554,14 @@ internal sealed class InteropBridge
             return null;
         }
 
+        int ReadAttrVal(Bindings.Key valKey, string fallbackProp)
+        {
+            int v = ReadInt(_bindings!.Get(ref valKey));
+            if (v is >= 1 and <= 20) return v;
+            v = ReadInt(GetProp(fallbackProp));
+            return v is >= 1 and <= 20 ? v : 0;
+        }
+
         int rawMinutes = ReadInt(GetProp("Minutes"));
         int totalApps = r.ClubApps + r.LoanApps;
         int seasonMinutes = rawMinutes > 0
@@ -1582,10 +1608,10 @@ internal sealed class InteropBridge
             AverageRating = cand.EffectiveRating,
             InternationalApps = Math.Max(0, ReadInt(GetProp("InternationalAppearancesThisSeason"))),
             InternationalRating = NormalizeRating(ReadFloat(GetProp("InternationalAverageRatingThisSeason"))),
-            Determination = ReadInt(GetProp("Determination")),
-            Ambition = ReadInt(GetProp("AttributeAmbition")),
-            Professionalism = ReadInt(GetProp("AttributeProfessionalism")),
-            InjuryProneness = ReadInt(GetProp("InjuryProneness")),
+            Determination = ReadAttrVal(dSlot.DeterminationValKey, "Determination"),
+            Ambition = ReadAttrVal(dSlot.AmbitionValKey, "AttributeAmbition"),
+            Professionalism = ReadAttrVal(dSlot.ProfessionalismValKey, "AttributeProfessionalism"),
+            InjuryProneness = ReadAttrVal(dSlot.InjuryPronenessValKey, "InjuryProneness"),
             IsCurrentlyInjured = ReadBool(GetProp("IsInjured")),
             DaysMissedThisSeason = r.DaysMissed,
             TrainingFacilityRating = trainFac,
