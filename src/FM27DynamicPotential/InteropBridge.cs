@@ -60,6 +60,7 @@ internal sealed class InteropBridge
 {
     private const int PreFilterSlotCount = 256;
     private const int ClubSlotCount = 32;
+    private const int CompSlotCount = 16;
     private const int TeamSlotCount = 16;
     private const int DetailSlotCount = 32;
 
@@ -123,6 +124,19 @@ internal sealed class InteropBridge
         public int SettleTicks;
     }
 
+    private sealed class CompSlot
+    {
+        public Bindings.Key CompKey;
+        public Bindings.Key ReputationKey;
+        public Bindings.Key ReputationStarsKey;
+
+        public bool Busy;
+        public int DivisionIndex;
+        public int TicksWaiting;
+        public bool GotRep;
+        public int SettleTicks;
+    }
+
     private sealed class DetailSlot
     {
         public Bindings.Key PersonKey;
@@ -132,10 +146,6 @@ internal sealed class InteropBridge
         public Bindings.Key ProfessionalismValKey;
         public Bindings.Key DeterminationValKey;
         public Bindings.Key InjuryPronenessValKey;
-        public Bindings.Key TrainingRatingKey;
-        public Bindings.Key TrainingWorkloadKey;
-        public Bindings.Key TrainingLoadKey;
-        public Bindings.Key TrainingIntensityKey;
         public readonly Dictionary<string, Bindings.Key> PropKeys = new();
 
         public bool Busy;
@@ -155,6 +165,7 @@ internal sealed class InteropBridge
         public int LoanClubIndex;
         public int TrainingClubIndex;
         public int TeamIndex;
+        public int DivisionIndex;
         public string ClubKey = "";
         public string DivisionKey = "";
         public int ClubApps;
@@ -200,12 +211,11 @@ internal sealed class InteropBridge
     private readonly List<Stage1Candidate> _lastHumanClubCandidates = new();
     private readonly List<int> _radarTargetDbIndices = new();
     private int _radarTargetCursor;
-    private int _trainingProbeLoggedHuman;
-    private int _trainingProbeLoggedAi;
     private bool _isRadarOnlyRefresh;
 
     private readonly PreFilterSlot[] _preSlots = new PreFilterSlot[PreFilterSlotCount];
     private readonly ClubSlot[] _clubSlots = new ClubSlot[ClubSlotCount];
+    private readonly CompSlot[] _compSlots = new CompSlot[CompSlotCount];
     private readonly TeamSlot[] _teamSlots = new TeamSlot[TeamSlotCount];
     private readonly DetailSlot[] _detailSlots = new DetailSlot[DetailSlotCount];
     private readonly Dictionary<ulong, Action<TypedValue?>> _keyListeners = new();
@@ -230,7 +240,7 @@ internal sealed class InteropBridge
     private int _cacheCursor;
 
     // Evaluation state machine
-    private enum ScanPhase { Idle, Stage1PreFilter, Stage2aFetchClubFacilities, Stage2aFetchTeamNames, Stage2bEvaluatePlayers }
+    private enum ScanPhase { Idle, Stage1PreFilter, Stage2aFetchClubFacilities, Stage2aFetchDivisionReputations, Stage2aFetchTeamNames, Stage2bEvaluatePlayers }
     private ScanPhase _phase = ScanPhase.Idle;
     private int _nextScanDbIndex;
     private int _consecutiveNullPersons;
@@ -240,6 +250,8 @@ internal sealed class InteropBridge
     private readonly List<Stage1Record> _stage1Records = new();
     private readonly Queue<int> _pendingClubIndices = new();
     private readonly Dictionary<int, (int Training, int Youth)> _clubFacilitiesCache = new();
+    private readonly Queue<int> _pendingDivisionIndices = new();
+    private readonly Dictionary<int, int> _divisionRepCache = new();
     private readonly Queue<int> _pendingTeamIndices = new();
     private readonly Dictionary<int, string> _teamNameCache = new();
     private readonly Dictionary<int, int> _uidToDbIndex = new();
@@ -381,16 +393,6 @@ internal sealed class InteropBridge
                 }
             }
 
-            ctxList.Clear();
-            PersonReference.GetContextsInternal(1864380789u, ctxList);
-            if (ctxList.Count > 0)
-            {
-                var ctxNames = new List<string>(ctxList.Count);
-                for (int ci = 0; ci < ctxList.Count; ci++)
-                    ctxNames.Add(ctxList[ci].ToString() ?? "?");
-                Plugin.Log.LogInfo($"[DynamicPotential:TrainingProbe] PlayerTraining requires {ctxList.Count} ContextID(s): {string.Join(", ", ctxNames)}");
-            }
-
             // 3. Criar 256 slots reutilizáveis para Fase 1 (11 propriedades leves)
             var dummyPersonTv = TypedValue.Create(new PersonReference(0));
             for (int i = 0; i < PreFilterSlotCount; i++)
@@ -434,6 +436,22 @@ internal sealed class InteropBridge
                 _keyListeners[cSlot.TrainingRatingKey.m_key] = tv => OnClubSlotTrainingRating(captured, tv);
                 _keyListeners[cSlot.YouthRatingKey.m_key] = tv => OnClubSlotYouthRating(captured, tv);
                 _clubSlots[i] = cSlot;
+            }
+
+            // 4a. Criar 16 slots reutilizáveis para CompReference -> Reputation / ReputationStars
+            var dummyCompTv = TypedValue.Create(new CompReference(0));
+            for (int i = 0; i < CompSlotCount; i++)
+            {
+                var compSlot = new CompSlot
+                {
+                    CompKey = SetChildNode(ref rootKey, $"FM27DP_DComp{i}", dummyCompTv)
+                };
+                compSlot.ReputationKey = BindChildProperty(ref compSlot.CompKey, "Reputation", owner);
+                compSlot.ReputationStarsKey = BindChildProperty(ref compSlot.CompKey, "ReputationStars", owner);
+
+                int captured = i;
+                _keyListeners[compSlot.ReputationKey.m_key] = _ => OnCompSlotReputationReceived(captured);
+                _compSlots[i] = compSlot;
             }
 
             // 4b. Criar 16 slots reutilizáveis para TeamReference -> Name / ShortDisplayName
@@ -486,12 +504,6 @@ internal sealed class InteropBridge
                 var teamKey = BindChildProperty(ref dSlot.PersonKey, "Team", owner);
                 dSlot.TeamNameKey = BindChildProperty(ref teamKey, "Name", owner);
                 dSlot.TeamShortNameKey = BindChildProperty(ref teamKey, "ShortDisplayName", owner);
-
-                var ptKey = BindChildProperty(ref dSlot.PersonKey, "PlayerTraining", owner);
-                dSlot.TrainingRatingKey = BindChildProperty(ref ptKey, "TrainingRating", owner);
-                dSlot.TrainingWorkloadKey = BindChildProperty(ref ptKey, "Workload", owner);
-                dSlot.TrainingLoadKey = BindChildProperty(ref ptKey, "Load", owner);
-                dSlot.TrainingIntensityKey = BindChildProperty(ref ptKey, "TrainingIntensityOrRest", owner);
                 _detailSlots[i] = dSlot;
             }
 
@@ -544,6 +556,7 @@ internal sealed class InteropBridge
         _stage1Records.Clear();
         _pendingClubIndices.Clear();
         _clubFacilitiesCache.Clear();
+        _pendingDivisionIndices.Clear();
         _pendingTeamIndices.Clear();
         _candidateQueue.Clear();
         _cycleReportBuffer.Clear();
@@ -625,6 +638,9 @@ internal sealed class InteropBridge
                 break;
             case ScanPhase.Stage2aFetchClubFacilities:
                 TickStage2aClubFacilities();
+                break;
+            case ScanPhase.Stage2aFetchDivisionReputations:
+                TickStage2aDivisionReputations();
                 break;
             case ScanPhase.Stage2aFetchTeamNames:
                 TickStage2aTeamNames();
@@ -758,6 +774,7 @@ internal sealed class InteropBridge
         _stage1Records.Clear();
         _pendingClubIndices.Clear();
         _clubFacilitiesCache.Clear();
+        _pendingDivisionIndices.Clear();
         _pendingTeamIndices.Clear();
         _candidateQueue.Clear();
         _cycleReportBuffer.Clear();
@@ -783,6 +800,8 @@ internal sealed class InteropBridge
             _preSlots[i].Busy = false;
         for (int i = 0; i < ClubSlotCount; i++)
             _clubSlots[i].Busy = false;
+        for (int i = 0; i < CompSlotCount; i++)
+            _compSlots[i].Busy = false;
         for (int i = 0; i < TeamSlotCount; i++)
             _teamSlots[i].Busy = false;
         for (int i = 0; i < DetailSlotCount; i++)
@@ -1023,6 +1042,7 @@ internal sealed class InteropBridge
             LoanClubIndex = loanClubIdx,
             TrainingClubIndex = loanClubIdx >= 0 ? loanClubIdx : clubIdx,
             TeamIndex = teamIdx,
+            DivisionIndex = divIdx,
             ClubKey = clubKey,
             DivisionKey = divKey,
             ClubApps = clubApps,
@@ -1091,7 +1111,9 @@ internal sealed class InteropBridge
         int cyclesPer6Months = Math.Max(1, (int)Math.Round(180.0 / Math.Max(1, _cfg.EvaluationPeriodDays.Value)));
         bool isInactivityWindow = (_state.EvaluationCycleCount % cyclesPer6Months) == 0;
         var uniqueClubSet = new HashSet<int>();
+        var seenDivs = new HashSet<int>();
         var seenTeams = new HashSet<int>();
+        _pendingDivisionIndices.Clear();
         _pendingTeamIndices.Clear();
 
         float minStep2Rtg = _cfg.EnableWorkloadBonus.Value ? Math.Min(7.05f, _cfg.IronmanMinRating.Value) : 7.05f;
@@ -1125,6 +1147,8 @@ internal sealed class InteropBridge
                 if (growthCandidate || injuryCandidate || semiAnnualCandidate)
                 {
                     EnqueueCandidate(r, isActiveLeague, isOnActiveLoan, effRtg, uniqueClubSet);
+                    if (_cfg.EnableLeagueReputationModifier.Value && r.DivisionIndex >= 0 && !_divisionRepCache.ContainsKey(r.DivisionIndex) && seenDivs.Add(r.DivisionIndex))
+                        _pendingDivisionIndices.Enqueue(r.DivisionIndex);
                     enqueued = true;
                 }
                 else
@@ -1162,6 +1186,8 @@ internal sealed class InteropBridge
         _stageStopwatch.Restart();
         if (_cfg.EnableFacilitiesModifier.Value && _pendingClubIndices.Count > 0)
             _phase = ScanPhase.Stage2aFetchClubFacilities;
+        else if (_cfg.EnableLeagueReputationModifier.Value && _pendingDivisionIndices.Count > 0)
+            _phase = ScanPhase.Stage2aFetchDivisionReputations;
         else if (_pendingTeamIndices.Count > 0)
             _phase = ScanPhase.Stage2aFetchTeamNames;
         else
@@ -1276,8 +1302,97 @@ internal sealed class InteropBridge
             Plugin.Log.LogInfo($"[DynamicPotential] Stage 2a (Clubs) completed in {secs:F2}s: {_clubsFetchedCount} clubs read (valid={_clubsValidCount}, avg Training={avgT:F1}, Youth={avgY:F1}).");
 
             _stageStopwatch.Restart();
+            if (_cfg.EnableLeagueReputationModifier.Value && _pendingDivisionIndices.Count > 0)
+                _phase = ScanPhase.Stage2aFetchDivisionReputations;
+            else if (_pendingTeamIndices.Count > 0)
+                _phase = ScanPhase.Stage2aFetchTeamNames;
+            else
+                _phase = ScanPhase.Stage2bEvaluatePlayers;
+        }
+    }
+
+    private void OnCompSlotReputationReceived(int slotIdx)
+    {
+        var compSlot = _compSlots[slotIdx];
+        if (!compSlot.Busy) return;
+        compSlot.GotRep = true;
+    }
+
+    private void TickStage2aDivisionReputations()
+    {
+        int busyCount = 0;
+
+        for (int i = 0; i < CompSlotCount; i++)
+        {
+            var compSlot = _compSlots[i];
+            if (compSlot.Busy)
+            {
+                compSlot.TicksWaiting++;
+                bool ready;
+                if (compSlot.GotRep)
+                {
+                    compSlot.SettleTicks++;
+                    ready = compSlot.SettleTicks >= 1;
+                }
+                else
+                {
+                    ready = compSlot.TicksWaiting >= ClubTimeoutTicks;
+                }
+
+                if (!ready)
+                {
+                    busyCount++;
+                    continue;
+                }
+
+                int rawRep = ReadInt(_bindings!.Get(ref compSlot.ReputationKey));
+                int rep200 = NormalizeReputation200(rawRep);
+                if (rep200 <= 0)
+                {
+                    float stars = ReadFloat(_bindings.Get(ref compSlot.ReputationStarsKey));
+                    if (stars > 0.1f)
+                        rep200 = Math.Clamp((int)Math.Round(stars <= 5.0f ? stars * 40f : stars * 20f), 1, 200);
+                }
+
+                _divisionRepCache[compSlot.DivisionIndex] = rep200;
+                compSlot.Busy = false;
+            }
+
+            if (_pendingDivisionIndices.Count > 0)
+            {
+                int divIdx = _pendingDivisionIndices.Dequeue();
+                compSlot.DivisionIndex = divIdx;
+                compSlot.Busy = true;
+                compSlot.TicksWaiting = 0;
+                compSlot.GotRep = false;
+                compSlot.SettleTicks = 0;
+
+                _bindings!.Set(ref compSlot.CompKey, TypedValue.Create(new CompReference(divIdx)), Bindings.SetFlags.ForceUpdateValue);
+                busyCount++;
+            }
+        }
+
+        if (busyCount == 0 && _pendingDivisionIndices.Count == 0)
+        {
+            double secs = _stageStopwatch.Elapsed.TotalSeconds;
+            int valid = 0;
+            long sum = 0;
+            foreach (int rep in _divisionRepCache.Values)
+            {
+                if (rep > 0) { valid++; sum += rep; }
+            }
+            float avgRep = valid > 0 ? (float)sum / valid : 0f;
+            Plugin.Log.LogInfo($"[DynamicPotential] Stage 2a (Divisions) completed in {secs:F2}s: {_divisionRepCache.Count} divisions cached (valid={valid}, avg Rep={avgRep:F1}/200).");
+
+            _stageStopwatch.Restart();
             _phase = _pendingTeamIndices.Count > 0 ? ScanPhase.Stage2aFetchTeamNames : ScanPhase.Stage2bEvaluatePlayers;
         }
+    }
+
+    private static int NormalizeReputation200(int rawRep)
+    {
+        if (rawRep <= 0) return 0;
+        return rawRep > 200 ? Math.Clamp((int)Math.Round(rawRep / 50.0), 1, 200) : Math.Clamp(rawRep, 1, 200);
     }
 
     private void OnTeamSlotNameReceived(int slotIdx)
@@ -1590,6 +1705,14 @@ internal sealed class InteropBridge
             youthFac = fac.Youth;
         }
 
+        int leagueRep = 0;
+        if (_cfg.EnableLeagueReputationModifier.Value &&
+            r.DivisionIndex >= 0 &&
+            _divisionRepCache.TryGetValue(r.DivisionIndex, out int cachedDivRep))
+        {
+            leagueRep = cachedDivRep;
+        }
+
         var snap = new PlayerSnapshot
         {
             DbIndex = r.DbIndex,
@@ -1615,55 +1738,9 @@ internal sealed class InteropBridge
             IsCurrentlyInjured = ReadBool(GetProp("IsInjured")),
             DaysMissedThisSeason = r.DaysMissed,
             TrainingFacilityRating = trainFac,
-            YouthFacilityRating = youthFac
+            YouthFacilityRating = youthFac,
+            LeagueReputation = leagueRep
         };
-
-        bool isProbeHuman = TryMatchHumanClubRelation(r, out _);
-        if ((isProbeHuman && _trainingProbeLoggedHuman < 5) || (!isProbeHuman && _trainingProbeLoggedAi < 5))
-        {
-            if (isProbeHuman) _trainingProbeLoggedHuman++;
-            else _trainingProbeLoggedAi++;
-
-            if (isProbeHuman && _trainingProbeLoggedHuman == 1)
-            {
-                string DescribeTv(string propName)
-                {
-                    var tv = GetProp(propName);
-                    if (tv == null) return "null";
-                    if (tv.IsNull) return "TypedNull";
-                    string dt = tv.DataType?.Name ?? "?";
-                    string asStr = tv.AsString() ?? "";
-                    string objStr = "";
-                    try
-                    {
-                        var obj = tv.Get();
-                        objStr = obj?.ToString() ?? "";
-                        var dynRef = obj?.TryCast<DynamicReference>();
-                        if (dynRef != null)
-                        {
-                            var plist = new Il2CppSystem.Collections.Generic.List<PropertyID>();
-                            dynRef.GetProperties(plist);
-                            var names = new List<string>(plist.Count);
-                            for (int pi = 0; pi < plist.Count; pi++)
-                                names.Add($"{IdentifierUtils.GetName(plist[pi])}:{plist[pi].ID}");
-                            objStr = $"DynRef[{string.Join(",", names)}]";
-                        }
-                    }
-                    catch { }
-                    return $"{dt}(str='{asStr}',obj='{objStr}')";
-                }
-                Plugin.Log.LogInfo(
-                    $"[DynamicPotential:AttrProbe] {snap.Name}: Det={DescribeTv("Determination")}, Amb={DescribeTv("AttributeAmbition")}, Prof={DescribeTv("AttributeProfessionalism")}");
-            }
-
-            string tRtg = ReadString(_bindings!.Get(ref dSlot.TrainingRatingKey));
-            string tWork = ReadString(_bindings.Get(ref dSlot.TrainingWorkloadKey));
-            string tLoad = ReadString(_bindings.Get(ref dSlot.TrainingLoadKey));
-            string tInt = ReadString(_bindings.Get(ref dSlot.TrainingIntensityKey));
-            Plugin.Log.LogInfo(
-                $"[DynamicPotential:TrainingProbe] {(isProbeHuman ? "HUMAN" : "AI")} {snap.Name} ({snap.Age}y, CA={snap.CA}, PA={snap.PA}, Prof={snap.Professionalism}, Amb={snap.Ambition}, Det={snap.Determination}) | " +
-                $"TrainingRating='{tRtg}' | Workload='{tWork}' | Load='{tLoad}' | Intensity='{tInt}'");
-        }
 
         bool paWritten = false;
         int finalPa = snap.PA;

@@ -49,6 +49,11 @@ internal sealed class ModConfig
     public ConfigEntry<float> FacilitiesGrowthImpact { get; }
     public ConfigEntry<float> FacilitiesDecayProtection { get; }
 
+    // League Reputation
+    public ConfigEntry<bool> EnableLeagueReputationModifier { get; }
+    public ConfigEntry<float> LeagueReputationWeight { get; }
+    public ConfigEntry<float> OverqualifiedMinRating { get; }
+
     // In-Game Staff Reports
     public ConfigEntry<bool> EnableStaffReports { get; }
     public ConfigEntry<bool> ShowInGameNotification { get; }
@@ -136,6 +141,13 @@ internal sealed class ModConfig
             "Weight of club facilities on PA growth (1.0 = default: 0.78x..1.25x).");
         FacilitiesDecayProtection = cfg.Bind("Facilities", "FacilitiesDecayProtection", 1.0f,
             "Weight of club facilities protection against PA decay (1.0 = default: up to -42% risk/loss at level 20 clubs).");
+
+        EnableLeagueReputationModifier = cfg.Bind("LeagueReputation", "EnableLeagueReputationModifier", true,
+            "Scales PA growth and rating thresholds based on the reputation of the division the player competes in.");
+        LeagueReputationWeight = cfg.Bind("LeagueReputation", "LeagueReputationWeight", 1.0f,
+            "Weight of the league reputation challenge bonus/dampener (0.0 = neutral, 1.0 = default).");
+        OverqualifiedMinRating = cfg.Bind("LeagueReputation", "OverqualifiedMinRating", 8.00f,
+            "Extraordinary average rating required for a player far above their league's level (PA > ExpectedPA + 25) to still gain PA.");
 
         EnableStaffReports = cfg.Bind("Reports", "EnableStaffReports", true,
             "Enables in-game Staff Development Reports for players at your managed club.");

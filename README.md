@@ -13,7 +13,7 @@ flowchart TD
     B -- "No, Days >= RadarRefreshPeriodDays (7)\nor Manual Refresh" --> C2["Fast Club Refresh (<0.2s)\nHuman Club Persisted Indices"]
 
     C --> D["Step 2: Active League Classification\nPersists ActiveDivisionKeys Across Season Rollovers"]
-    D --> E["Stage 2a: Club Facilities (32 Slots)\n+ Team Name Cache (16 Slots)"]
+    D --> E["Stage 2a: Club Facilities (32 Slots)\n+ Division Reputation (16 Slots) + Team Cache"]
     C2 --> E2["Stage 2a: Team Name Cache (16 Slots)"]
 
     E --> F["Stage 2b: Detailed Evaluation (32 Slots)\nCA, PA, Minutes, Rating, Injuries, Prof/Amb/Det"]
@@ -29,7 +29,7 @@ flowchart TD
 
 ---
 
-## Key Features (`v2.3.0`)
+## Key Features (`v2.4.0`)
 
 ### 1. Performance-Based PA Growth (Ages 16–29)
 - **Near-Ceiling & Late Bloomers (Path 1):** Players close to their current potential (`PA - CA <= 15` or `CA >= 85% PA`) who maintain strong form (`AvgRating >= 7.10`) can push past their original ceiling (outfield up to age **27**, goalkeepers up to age **29**).
@@ -47,12 +47,18 @@ flowchart TD
 - Divisions without active match simulation in your save are automatically detected and kept **neutral** (zero unfair nerfs for unloaded leagues).
 - Confirmed active divisions are persisted per save (`ACTIVEDIVS` in `.state`) so European end-of-season stat resets (`ClubApps = 0` in June/July) never cause active leagues to be skipped.
 
-### 4. Club Facilities Correlation
+### 4. League Reputation & Lower-League *Late Bloomer* Rules (`v2.4.0`)
+- Reads each division's live `CompReference.Reputation` (cached per division) and maps it to an expected competitive ceiling (`ExpectedPA`).
+- **Punching Above Weight:** Players performing strongly in a division stronger than their current PA receive a challenge bonus (`up to 1.18x`).
+- **Overqualified Anti-Farming:** Players well above their league's level (`PA > ExpectedPA + 15`) face progressively stricter rating floors; when far above their league (`PA > ExpectedPA + 25`), routine `7.x` ratings only grow CA—exceeding PA requires **extraordinary, sustained dominance (`>= 8.00` avg, `>= 900m` season, `>= 240m` cycle)**.
+- **Youth Protection:** U18 prospects playing in low-reputation youth leagues receive a minimum `ExpectedPA` floor (`135`), and lower-league *late bloomers* starting at modest PA (`105–130`) grow normally until they outgrow their division.
+
+### 5. Club Facilities Correlation
 - Reads each club's live `TrainingFacilityRating` and `YouthFacilityRating` (using the loan club when on loan; 50/50 Training+Youth for U19s, 100% Training for 20+):
   - Elite facilities (`18–20`) boost PA growth (`up to 1.25x`) and reduce injury/decay risk and severity (`up to -42%`).
   - Poor facilities (`1–7`) dampen growth (`down to 0.78x`) and offer less decay protection.
 
-### 5. In-Game `F9` Player Development Hub (`v2.3.0`)
+### 6. In-Game `F9` Player Development Hub (`v2.3.0+`)
 Press **`F9`** (configurable) to open the draggable in-game hub scoped strictly to your managed club:
 - **4 Dedicated Tabs:**
   - **`Reports`:** Historical log of PA increases and concerns for your club's players (with `All / Growth / Concerns` and cycle filters).
@@ -111,6 +117,8 @@ Edit `<Football Manager 27>/BepInEx/config/com.fm27.dynamicpotential.cfg` (resta
 | Disable decay for poor form (flops) | `[Decay] EnableFlopDecay` | `false` |
 | Allow goalkeepers to suffer PA decay | `[Protections] GoalkeepersImmuneToDecay` | `false` |
 | Disable club facilities multiplier | `[Facilities] EnableFacilitiesModifier` | `false` |
+| Disable league reputation scaling | `[LeagueReputation] EnableLeagueReputationModifier` | `false` |
+| Lower or raise the `8.00` overqualified rating floor | `[LeagueReputation] OverqualifiedMinRating` | e.g. `7.80` |
 | Disable CSV audit export | `[General] WriteAuditCsv` | `false` |
 | Force a full evaluation cycle on the next in-game day | `[Evaluation] ForceEvaluateOnNextDay` | `true` *(auto-resets)* |
 
@@ -174,6 +182,13 @@ Edit `<Football Manager 27>/BepInEx/config/com.fm27.dynamicpotential.cfg` (resta
 | `EnableFacilitiesModifier` | `true` | Correlates PA growth and decay protection with club Training/Youth facilities. |
 | `FacilitiesGrowthImpact` | `1.0` | Weight of facilities on PA growth (`0.78x`–`1.25x` at `1.0`). |
 | `FacilitiesDecayProtection` | `1.0` | Weight of facilities on decay reduction (up to `-42%` at level 20 clubs). |
+
+### `[LeagueReputation]`
+| Key | Default | Description |
+| --- | --- | --- |
+| `EnableLeagueReputationModifier` | `true` | Scales PA growth and rating floors using the division's live reputation. |
+| `LeagueReputationWeight` | `1.0` | Weight of the league challenge bonus/dampener (`0.0` = neutral, `1.0` = default). |
+| `OverqualifiedMinRating` | `8.00` | Extraordinary rating required for players far above their league (`PA > ExpectedPA + 25`) to exceed their PA. |
 
 ### `[Reports]`
 | Key | Default | Description |

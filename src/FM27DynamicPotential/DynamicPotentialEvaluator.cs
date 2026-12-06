@@ -24,6 +24,7 @@ internal struct PlayerSnapshot
     public int DaysMissedThisSeason;
     public int TrainingFacilityRating;
     public int YouthFacilityRating;
+    public int LeagueReputation;
 }
 
 internal readonly struct EvaluationDecision
@@ -271,6 +272,12 @@ internal static class DynamicPotentialEvaluator
         if (!qualifiesPath1 && !qualifiesPath2 && !qualifiesIronman)
             return 0;
 
+        // League Reputation Modifier (relative to Player PA, with Late Bloomer / Outlier exception)
+        float leagueRepMult = 1.0f;
+        bool isOverqualifiedOutlier = false;
+        if (!CheckLeagueReputationEligibility(in p, deltaMinutes, cfg, out leagueRepMult, out isOverqualifiedOutlier))
+            return 0;
+
         // Soft Cap para PA muito alto
         if (p.PA >= 170 && p.AverageRating < 7.38f)
             return 0;
@@ -352,8 +359,9 @@ internal static class DynamicPotentialEvaluator
             return 0;
 
         double rawRoll = baseMin + rng.NextDouble() * (baseMax - baseMin);
-        int gain = (int)Math.Round(rawRoll * personalityMult * softCapMult * ratingFactor * minutesFactor * facGrowthMult * effortMult);
-        gain = Math.Clamp(Math.Max(1, gain), 1, cfg.MaxPAIncreasePerCycle.Value);
+        int gain = (int)Math.Round(rawRoll * personalityMult * softCapMult * ratingFactor * minutesFactor * facGrowthMult * effortMult * leagueRepMult);
+        int maxAllowedGain = isOverqualifiedOutlier ? Math.Min(2, cfg.MaxPAIncreasePerCycle.Value) : cfg.MaxPAIncreasePerCycle.Value;
+        gain = Math.Clamp(Math.Max(1, gain), 1, maxAllowedGain);
 
         string pathTag = qualifiesIronman
             ? "Ironman"
@@ -361,8 +369,77 @@ internal static class DynamicPotentialEvaluator
                 ? "NearCeiling"
                 : (p.Age <= 17 ? "ProdigyU17" : "Breakout"));
         string facTag = cfg.EnableFacilitiesModifier.Value ? $",Fac={effFacility:F0}" : "";
-        reason = $"{pathTag}(rtg={p.AverageRating:F2},min={p.SeasonMinutes},+{deltaMinutes}m{facTag})";
+        string repTag = (cfg.EnableLeagueReputationModifier.Value && p.LeagueReputation > 0) ? $",Rep={p.LeagueReputation}" : "";
+        reason = $"{pathTag}(rtg={p.AverageRating:F2},min={p.SeasonMinutes},+{deltaMinutes}m{facTag}{repTag})";
         return gain;
+    }
+
+    private static int GetExpectedLeaguePA(int leagueRep200, int age)
+    {
+        int expected = Math.Clamp((int)Math.Round(leagueRep200 * 0.92), 85, 185);
+        // Protect U18 youth prospects playing in low-reputation youth leagues
+        if (age <= 18)
+            expected = Math.Max(expected, 135);
+        return expected;
+    }
+
+    private static bool CheckLeagueReputationEligibility(
+        in PlayerSnapshot p,
+        int deltaMinutes,
+        ModConfig cfg,
+        out float leagueRepMult,
+        out bool isOverqualifiedOutlier)
+    {
+        leagueRepMult = 1.0f;
+        isOverqualifiedOutlier = false;
+
+        if (!cfg.EnableLeagueReputationModifier.Value || p.LeagueReputation <= 0)
+            return true;
+
+        int expectedPa = GetExpectedLeaguePA(p.LeagueReputation, p.Age);
+        int diff = expectedPa - p.PA; // >0 = stronger league than player; <0 = player above league
+        float w = Math.Clamp(cfg.LeagueReputationWeight.Value, 0f, 2f);
+
+        if (diff >= 10)
+        {
+            // Punching above weight in a stronger league -> challenge bonus (up to ~1.18x)
+            float bonus = Math.Clamp((diff - 10) * 0.006f + 0.05f, 0.05f, 0.18f) * w;
+            leagueRepMult = Math.Clamp(1.0f + bonus, 1.0f, 1.25f);
+            return true;
+        }
+
+        if (diff >= -15)
+        {
+            // Appropriate division level (also naturally covers lower-league late bloomers starting at PA 105-130)
+            leagueRepMult = 1.0f;
+            return true;
+        }
+
+        int overLeague = -diff; // > 15
+        if (overLeague <= 25)
+        {
+            // Moderately above league level -> require dominant rating (~7.60..7.80)
+            float extraRtg = 0.30f + ((overLeague - 15) / 10f) * 0.20f;
+            float requiredRtg = Math.Min(cfg.OverqualifiedMinRating.Value - 0.15f, 7.30f + extraRtg);
+            if (p.AverageRating < requiredRtg)
+                return false;
+
+            leagueRepMult = Math.Clamp(1.0f - (0.25f * w), 0.55f, 1.0f);
+            return true;
+        }
+
+        // Far above league level (overLeague > 25): 7.x is merely expected for current PA.
+        // Only extraordinary, sustained dominance (>= OverqualifiedMinRating, default 8.00) can exceed PA.
+        if (p.AverageRating < cfg.OverqualifiedMinRating.Value ||
+            p.SeasonMinutes < 900 ||
+            deltaMinutes < 240)
+        {
+            return false;
+        }
+
+        isOverqualifiedOutlier = true;
+        leagueRepMult = Math.Clamp(1.0f - (0.35f * w), 0.45f, 1.0f);
+        return true;
     }
 
     private static int GetEffectiveHighCycleMinutes(ModConfig cfg)
