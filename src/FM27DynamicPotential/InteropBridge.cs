@@ -112,6 +112,7 @@ internal sealed class InteropBridge
     {
         public Bindings.Key PersonKey;
         public Bindings.Key TeamNameKey;
+        public Bindings.Key TeamShortNameKey;
         public readonly Dictionary<string, Bindings.Key> PropKeys = new();
 
         public bool Busy;
@@ -172,6 +173,8 @@ internal sealed class InteropBridge
     private readonly List<StaffReportEntry> _cycleReportBuffer = new();
     private readonly List<ClubRadarEntry> _cycleRadarBuffer = new();
     private readonly List<Stage1Candidate> _lastHumanClubCandidates = new();
+    private readonly List<int> _radarTargetDbIndices = new();
+    private int _radarTargetCursor;
     private bool _isRadarOnlyRefresh;
 
     private readonly PreFilterSlot[] _preSlots = new PreFilterSlot[PreFilterSlotCount];
@@ -189,6 +192,7 @@ internal sealed class InteropBridge
     // Game clock & save state
     private string _currentSaveName = "career";
     private string _currentDateStr = "";
+    private int _currentTotalDays = -1;
     private int _estimatedPlayerCount = 30000;
 
     // Player DB index cache (per session/save)
@@ -409,6 +413,7 @@ internal sealed class InteropBridge
                 }
                 var teamKey = BindChildProperty(ref dSlot.PersonKey, "Team", owner);
                 dSlot.TeamNameKey = BindChildProperty(ref teamKey, "Name", owner);
+                dSlot.TeamShortNameKey = BindChildProperty(ref teamKey, "ShortDisplayName", owner);
                 _detailSlots[i] = dSlot;
             }
 
@@ -572,10 +577,10 @@ internal sealed class InteropBridge
         if (TryDecodeGameDate(dateTv, out var gameDate))
         {
             _currentDateStr = gameDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
-            int totalDays = (int)(gameDate.Date - new System.DateTime(1900, 1, 1)).TotalDays;
+            _currentTotalDays = (int)(gameDate.Date - new System.DateTime(1900, 1, 1)).TotalDays;
             if (_state.LastEvaluationTotalDays < 0)
             {
-                _state.LastEvaluationTotalDays = totalDays;
+                _state.LastEvaluationTotalDays = _currentTotalDays;
                 _state.Save();
             }
         }
@@ -616,6 +621,7 @@ internal sealed class InteropBridge
 
         _currentDateStr = gameDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
         int totalDays = (int)(gameDate.Date - new System.DateTime(1900, 1, 1)).TotalDays;
+        _currentTotalDays = totalDays;
 
         if (_state.LastEvaluationTotalDays < 0)
         {
@@ -640,6 +646,16 @@ internal sealed class InteropBridge
             _state.LastEvaluationTotalDays = totalDays;
             _state.EvaluationCycleCount++;
             StartEvaluationCycle();
+        }
+        else if (_cfg.EnableStaffReports.Value &&
+                 _cfg.RadarRefreshPeriodDays.Value > 0 &&
+                 _phase == ScanPhase.Idle)
+        {
+            int lastRadar = Plugin.ReportStore.LastRadarRefreshTotalDays;
+            if (lastRadar < 0 || (totalDays - lastRadar) >= _cfg.RadarRefreshPeriodDays.Value)
+            {
+                RequestRadarRefresh();
+            }
         }
     }
 
@@ -772,6 +788,34 @@ internal sealed class InteropBridge
 
         if (busyCount == 0)
         {
+            if (_isRadarOnlyRefresh)
+            {
+                _candidateQueue.Clear();
+                foreach (var r in _stage1Records)
+                {
+                    if (!TryMatchHumanClubRelation(r, out _)) continue;
+                    bool isOnActiveLoan = r.LoanApps >= 2;
+                    float effRtg = ComputeEffectiveRating(r.ClubApps, r.ClubRating, r.LoanApps, r.LoanRating);
+                    _candidateQueue.Enqueue(new Stage1Candidate
+                    {
+                        Record = r,
+                        IsActiveLeague = true,
+                        IsOnActiveLoan = isOnActiveLoan,
+                        EffectiveRating = effRtg,
+                        IsHumanClubRadarOnly = true
+                    });
+                }
+
+                for (int i = 0; i < DetailSlotCount; i++)
+                {
+                    _detailSlots[i].Busy = false;
+                    _detailSlots[i].WaitingWriteFlush = false;
+                }
+
+                _phase = ScanPhase.Stage2bEvaluatePlayers;
+                return;
+            }
+
             if (!_hasPlayerCache)
                 _hasPlayerCache = true;
 
@@ -784,6 +828,17 @@ internal sealed class InteropBridge
 
     private bool TryDequeueNextStage1DbIndex(int minIndexBeforeStop, int maxHardIndex, out int dbIdx)
     {
+        if (_isRadarOnlyRefresh)
+        {
+            if (_radarTargetCursor < _radarTargetDbIndices.Count)
+            {
+                dbIdx = _radarTargetDbIndices[_radarTargetCursor++];
+                return true;
+            }
+            dbIdx = -1;
+            return false;
+        }
+
         if (_hasPlayerCache && _cacheCursor < _cachedPlayerDbIndices.Count)
         {
             dbIdx = _cachedPlayerDbIndices[_cacheCursor++];
@@ -820,10 +875,13 @@ internal sealed class InteropBridge
             _highWaterDbIndex = slot.DbIndex;
 
         // Mantém em cache apenas quem está até aos 30 anos (inclui futuros 16-29 e margem para GR)
-        if (!_hasPlayerCache && age <= 30)
-            _cachedPlayerDbIndices.Add(slot.DbIndex);
-        else if (_hasPlayerCache && slot.DbIndex >= _highWaterDbIndex && age <= 30 && !_cachedPlayerDbIndices.Contains(slot.DbIndex))
-            _cachedPlayerDbIndices.Add(slot.DbIndex);
+        if (!_isRadarOnlyRefresh)
+        {
+            if (!_hasPlayerCache && age <= 30)
+                _cachedPlayerDbIndices.Add(slot.DbIndex);
+            else if (_hasPlayerCache && slot.DbIndex >= _highWaterDbIndex && age <= 30 && !_cachedPlayerDbIndices.Contains(slot.DbIndex))
+                _cachedPlayerDbIndices.Add(slot.DbIndex);
+        }
 
         if (age < 16 || age > 29)
             return;
@@ -1133,7 +1191,7 @@ internal sealed class InteropBridge
                     if (dSlot.AnchorArrived)
                     {
                         dSlot.SettleTicks++;
-                        ready = dSlot.SettleTicks >= 1;
+                        ready = dSlot.SettleTicks >= 2;
                     }
                     else
                     {
@@ -1183,8 +1241,8 @@ internal sealed class InteropBridge
             {
                 _isRadarOnlyRefresh = false;
                 if (_cfg.EnableStaffReports.Value)
-                    Plugin.ReportStore.SetRadarSnapshot(_currentDateStr, _cycleRadarBuffer);
-                Plugin.Log.LogInfo($"[DynamicPotential] Club Radar refreshed in {_cycleStopwatch.Elapsed.TotalSeconds:F2}s ({_cycleRadarBuffer.Count} flagged players).");
+                    Plugin.ReportStore.SetRadarSnapshot(_currentDateStr, _currentTotalDays, _cycleRadarBuffer);
+                Plugin.Log.LogInfo($"[DynamicPotential] Club Radar refreshed in {_cycleStopwatch.Elapsed.TotalSeconds:F2}s ({_currentDateStr}, {_cycleRadarBuffer.Count} flagged players).");
                 return;
             }
 
@@ -1192,7 +1250,11 @@ internal sealed class InteropBridge
 
             if (_cfg.EnableStaffReports.Value)
             {
-                Plugin.ReportStore.SetRadarSnapshot(_currentDateStr, _cycleRadarBuffer);
+                var humanIndices = new List<int>(_lastHumanClubCandidates.Count);
+                for (int i = 0; i < _lastHumanClubCandidates.Count; i++)
+                    humanIndices.Add(_lastHumanClubCandidates[i].Record.DbIndex);
+
+                Plugin.ReportStore.SetRadarSnapshot(_currentDateStr, _currentTotalDays, _cycleRadarBuffer, humanIndices);
                 if (_cycleReportBuffer.Count > 0)
                 {
                     Plugin.ReportStore.AddCycleEntries(_cycleReportBuffer, _cfg.WriteStaffReportTextFile.Value);
@@ -1206,24 +1268,36 @@ internal sealed class InteropBridge
 
     public bool RequestRadarRefresh()
     {
-        if (_phase != ScanPhase.Idle || !_slotsInitialized || _lastHumanClubCandidates.Count == 0)
+        if (_phase != ScanPhase.Idle || !_slotsInitialized)
+            return false;
+
+        _radarTargetDbIndices.Clear();
+        if (_lastHumanClubCandidates.Count > 0)
+        {
+            for (int i = 0; i < _lastHumanClubCandidates.Count; i++)
+                _radarTargetDbIndices.Add(_lastHumanClubCandidates[i].Record.DbIndex);
+        }
+        else
+        {
+            var persisted = Plugin.ReportStore.GetHumanClubDbIndicesSnapshot();
+            if (persisted.Count > 0)
+                _radarTargetDbIndices.AddRange(persisted);
+        }
+
+        if (_radarTargetDbIndices.Count == 0)
             return false;
 
         _cycleStopwatch.Restart();
         _isRadarOnlyRefresh = true;
+        _radarTargetCursor = 0;
+        _stage1Records.Clear();
         _cycleRadarBuffer.Clear();
         _candidateQueue.Clear();
 
-        for (int i = 0; i < DetailSlotCount; i++)
-        {
-            _detailSlots[i].Busy = false;
-            _detailSlots[i].WaitingWriteFlush = false;
-        }
+        for (int i = 0; i < PreFilterSlotCount; i++)
+            _preSlots[i].Busy = false;
 
-        foreach (var cand in _lastHumanClubCandidates)
-            _candidateQueue.Enqueue(cand);
-
-        _phase = ScanPhase.Stage2bEvaluatePlayers;
+        _phase = ScanPhase.Stage1PreFilter;
         return true;
     }
 
@@ -1233,7 +1307,8 @@ internal sealed class InteropBridge
         if (cand == null) return false;
 
         var r = cand.Record;
-        _evaluatedPlayers++;
+        if (!cand.IsHumanClubRadarOnly)
+            _evaluatedPlayers++;
 
         TypedValue? GetProp(string name)
         {
@@ -1252,6 +1327,8 @@ internal sealed class InteropBridge
         string posStr = CleanPersonName(ReadString(GetProp("PositionCombinedString")), 0);
         if (posStr.StartsWith("Player#", StringComparison.Ordinal)) posStr = "";
         string teamName = CleanPersonName(ReadString(_bindings!.Get(ref dSlot.TeamNameKey)), 0);
+        if (string.IsNullOrWhiteSpace(teamName) || teamName.StartsWith("Player#", StringComparison.Ordinal))
+            teamName = CleanPersonName(ReadString(_bindings.Get(ref dSlot.TeamShortNameKey)), 0);
         if (teamName.StartsWith("Player#", StringComparison.Ordinal)) teamName = "";
 
         int trainFac = 0;

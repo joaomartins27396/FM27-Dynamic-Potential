@@ -58,6 +58,7 @@ internal sealed class ModConfig
     public ConfigEntry<bool> IncludeLoanedInPlayers { get; }
     public ConfigEntry<int> NotificationDurationSeconds { get; }
     public ConfigEntry<bool> WriteStaffReportTextFile { get; }
+    public ConfigEntry<int> RadarRefreshPeriodDays { get; }
 
     // Safety
     public ConfigEntry<bool> AllowDecayBelowCA { get; }
@@ -152,6 +153,8 @@ internal sealed class ModConfig
             "Seconds the notification badge stays visible before auto-hiding (0 = stay visible until dismissed).");
         WriteStaffReportTextFile = cfg.Bind("Reports", "WriteStaffReportTextFile", false,
             "Also exports a human-readable text summary of your club's reports to BepInEx/FM27DynamicPotential_StaffReport.txt.");
+        RadarRefreshPeriodDays = cfg.Bind("Reports", "RadarRefreshPeriodDays", 7,
+            "In-game days between automatic Club Radar refreshes (0 = only at evaluation cycles).");
 
         AllowDecayBelowCA = cfg.Bind("Safety", "AllowDecayBelowCA", false,
             "Never allow PA < CA when false (strongly recommended to prevent artificial regression in FM's engine).");

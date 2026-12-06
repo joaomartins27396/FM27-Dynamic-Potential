@@ -77,12 +77,14 @@ internal sealed class StaffReportStore
     private readonly string _stateDir;
     private readonly List<StaffReportEntry> _entries = new();
     private readonly List<ClubRadarEntry> _radarEntries = new();
+    private readonly List<int> _humanClubDbIndices = new();
     private readonly object _sync = new();
 
     public string SaveKey { get; private set; } = "default";
     public string ClubName { get; set; } = "Your Club";
     public string AssistantName { get; set; } = "Coaching Staff";
     public string RadarUpdatedDate { get; private set; } = "";
+    public int LastRadarRefreshTotalDays { get; set; } = -1;
 
     public StaffReportStore(string bepInExRootPath)
     {
@@ -132,11 +134,17 @@ internal sealed class StaffReportStore
         lock (_sync) return new List<ClubRadarEntry>(_radarEntries);
     }
 
-    public void SetRadarSnapshot(string gameDate, IReadOnlyList<ClubRadarEntry> entries)
+    public List<int> GetHumanClubDbIndicesSnapshot()
+    {
+        lock (_sync) return new List<int>(_humanClubDbIndices);
+    }
+
+    public void SetRadarSnapshot(string gameDate, int totalDays, IReadOnlyList<ClubRadarEntry> entries, IReadOnlyList<int>? humanClubDbIndices = null)
     {
         lock (_sync)
         {
             RadarUpdatedDate = gameDate ?? "";
+            if (totalDays >= 0) LastRadarRefreshTotalDays = totalDays;
             _radarEntries.Clear();
             _radarEntries.AddRange(entries);
             _radarEntries.Sort((a, b) =>
@@ -147,6 +155,13 @@ internal sealed class StaffReportStore
                 if (cmp != 0) return cmp;
                 return b.SeasonMinutes.CompareTo(a.SeasonMinutes);
             });
+
+            if (humanClubDbIndices != null && humanClubDbIndices.Count > 0)
+            {
+                _humanClubDbIndices.Clear();
+                _humanClubDbIndices.AddRange(humanClubDbIndices);
+            }
+
             SaveRadarLocked();
         }
     }
@@ -158,7 +173,9 @@ internal sealed class StaffReportStore
             SaveKey = string.IsNullOrWhiteSpace(saveKey) ? "default" : saveKey;
             _entries.Clear();
             _radarEntries.Clear();
+            _humanClubDbIndices.Clear();
             RadarUpdatedDate = "";
+            LastRadarRefreshTotalDays = -1;
 
             try
             {
@@ -482,6 +499,21 @@ internal sealed class StaffReportStore
                     RadarUpdatedDate = line.Substring(6).Trim();
                     continue;
                 }
+                if (line.StartsWith("#DAYS\t", StringComparison.Ordinal))
+                {
+                    if (int.TryParse(line.Substring(6).Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int days))
+                        LastRadarRefreshTotalDays = days;
+                    continue;
+                }
+                if (line.StartsWith("#INDICES\t", StringComparison.Ordinal))
+                {
+                    foreach (string tok in line.Substring(9).Split(','))
+                    {
+                        if (int.TryParse(tok.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int idx) && idx >= 0)
+                            _humanClubDbIndices.Add(idx);
+                    }
+                    continue;
+                }
                 if (line.StartsWith("#")) continue;
 
                 string[] cols = line.Split('\t');
@@ -531,7 +563,10 @@ internal sealed class StaffReportStore
             Directory.CreateDirectory(_stateDir);
             var sb = new StringBuilder();
             sb.Append("#DATE\t").AppendLine(EscapeField(RadarUpdatedDate));
-            sb.AppendLine("# UniqueId\tPlayerName\tAge\tRelation\tStatus\tTag\tSummary\tAvgRating\tSeasonMinutes\tDeltaMinutes\tDaysMissed\tCA\tPA");
+            sb.Append("#DAYS\t").AppendLine(LastRadarRefreshTotalDays.ToString(CultureInfo.InvariantCulture));
+            if (_humanClubDbIndices.Count > 0)
+                sb.Append("#INDICES\t").AppendLine(string.Join(",", _humanClubDbIndices));
+            sb.AppendLine("# UniqueId\tPlayerName\tAge\tRelation\tStatus\tTag\tSummary\tAvgRating\tSeasonMinutes\tDeltaMinutes\tDaysMissed\tCA\tPA\tTeamName\tPosition");
 
             foreach (var e in _radarEntries)
             {

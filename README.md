@@ -70,7 +70,7 @@ All thresholds, probabilities, multipliers, and toggles can be customized in `Be
 | `[Decay]` | `MinAgeForInactivityDecay`, `MaxAgeForInactivityDecay`, `MinMinutesPer6Months`, `ProtectedSubMinRating`, `EnableFlopDecay`, `SevereInjuryDays`, `CatastrophicInjuryDays`, `MaxPADecayPerCycle` |
 | `[Protections]` | `GoalkeepersImmuneToDecay`, `AllowMinimalUnloadedInternationalBuff` |
 | `[Facilities]` | `EnableFacilitiesModifier`, `FacilitiesGrowthImpact`, `FacilitiesDecayProtection` |
-| `[Reports]` | `EnableStaffReports`, `ShowInGameNotification`, `ReportToggleKey` (`F9`), `ShowExactNumbersInReport` (`false`), `IncludeLoanedOutPlayers`, `IncludeLoanedInPlayers`, `NotificationDurationSeconds`, `WriteStaffReportTextFile` |
+| `[Reports]` | `EnableStaffReports`, `ShowInGameNotification`, `ReportToggleKey` (`F9`), `ShowExactNumbersInReport` (`false`), `IncludeLoanedOutPlayers`, `IncludeLoanedInPlayers`, `NotificationDurationSeconds`, `RadarRefreshPeriodDays` (default `7`), `WriteStaffReportTextFile` |
 | `[Safety]` | `AllowDecayBelowCA` (default `false`) |
 
 ---
