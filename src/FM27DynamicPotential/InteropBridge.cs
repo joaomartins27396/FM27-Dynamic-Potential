@@ -963,7 +963,17 @@ internal sealed class InteropBridge
 
             float ratio = (float)activeClubs / Math.Max(1, totalClubs);
             if (activeClubs >= 4 && ratio >= 0.40f)
+            {
                 activeDivisions.Add(divKey);
+                _state.ActiveDivisionKeys.Add(divKey);
+            }
+        }
+
+        // Preserve divisions already confirmed active in this save across end-of-season ClubApps resets.
+        foreach (var persistedDiv in _state.ActiveDivisionKeys)
+        {
+            if (divClubs.ContainsKey(persistedDiv))
+                activeDivisions.Add(persistedDiv);
         }
 
         _activeDivisionsCount = activeDivisions.Count;

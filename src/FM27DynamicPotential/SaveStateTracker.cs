@@ -17,6 +17,7 @@ internal sealed class SaveStateTracker
     public string SaveKey { get; private set; } = "default";
     public int LastEvaluationTotalDays { get; set; } = -1;
     public int EvaluationCycleCount { get; set; }
+    public HashSet<string> ActiveDivisionKeys { get; } = new(StringComparer.Ordinal);
 
     private readonly Dictionary<int, PlayerHistoryEntry> _players = new();
     private readonly string _stateDir;
@@ -74,6 +75,7 @@ internal sealed class SaveStateTracker
     {
         SaveKey = SanitizeFileName(string.IsNullOrWhiteSpace(saveName) ? "default" : saveName);
         _players.Clear();
+        ActiveDivisionKeys.Clear();
         LastEvaluationTotalDays = -1;
         EvaluationCycleCount = 0;
 
@@ -99,6 +101,13 @@ internal sealed class SaveStateTracker
                         LastEvaluationTotalDays = lastDay;
                         EvaluationCycleCount = cycles;
                     }
+                    continue;
+                }
+
+                if (line.StartsWith("ACTIVEDIVS|", StringComparison.Ordinal))
+                {
+                    foreach (var divKey in line.Substring(11).Split('|', StringSplitOptions.RemoveEmptyEntries))
+                        ActiveDivisionKeys.Add(divKey);
                     continue;
                 }
 
@@ -137,6 +146,8 @@ internal sealed class SaveStateTracker
             var sb = new StringBuilder();
             sb.AppendLine("# FM27 Dynamic Potential Save State v2");
             sb.AppendLine(string.Create(CultureInfo.InvariantCulture, $"META|{LastEvaluationTotalDays}|{EvaluationCycleCount}"));
+            if (ActiveDivisionKeys.Count > 0)
+                sb.AppendLine($"ACTIVEDIVS|{string.Join('|', ActiveDivisionKeys)}");
 
             foreach (var p in _players.Values)
             {
