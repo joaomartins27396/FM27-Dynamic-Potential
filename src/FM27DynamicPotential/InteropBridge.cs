@@ -828,7 +828,7 @@ internal sealed class InteropBridge
 
     private bool TryDequeueNextStage1DbIndex(int minIndexBeforeStop, int maxHardIndex, out int dbIdx)
     {
-        if (_isRadarOnlyRefresh)
+        if (_isRadarOnlyRefresh && _radarTargetDbIndices.Count > 0)
         {
             if (_radarTargetCursor < _radarTargetDbIndices.Count)
             {
@@ -1285,7 +1285,15 @@ internal sealed class InteropBridge
         }
 
         if (_radarTargetDbIndices.Count == 0)
-            return false;
+        {
+            // Fallback when upgrading from an older .radar.tsv (no #INDICES yet) or before Cycle #1:
+            // scan cached players (if any) or full DB in radar-only mode to discover human club players.
+            _cacheCursor = 0;
+            _nextScanDbIndex = 0;
+            _consecutiveNullPersons = 0;
+            _scannedPersons = 0;
+            _highWaterDbIndex = 0;
+        }
 
         _cycleStopwatch.Restart();
         _isRadarOnlyRefresh = true;
