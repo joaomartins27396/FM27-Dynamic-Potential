@@ -791,9 +791,12 @@ internal sealed class InteropBridge
             if (_isRadarOnlyRefresh)
             {
                 _candidateQueue.Clear();
+                bool saveDiscoveredIndices = _radarTargetDbIndices.Count == 0;
                 foreach (var r in _stage1Records)
                 {
                     if (!TryMatchHumanClubRelation(r, out _)) continue;
+                    if (saveDiscoveredIndices)
+                        _radarTargetDbIndices.Add(r.DbIndex);
                     bool isOnActiveLoan = r.LoanApps >= 2;
                     float effRtg = ComputeEffectiveRating(r.ClubApps, r.ClubRating, r.LoanApps, r.LoanRating);
                     _candidateQueue.Enqueue(new Stage1Candidate
@@ -1241,7 +1244,7 @@ internal sealed class InteropBridge
             {
                 _isRadarOnlyRefresh = false;
                 if (_cfg.EnableStaffReports.Value)
-                    Plugin.ReportStore.SetRadarSnapshot(_currentDateStr, _currentTotalDays, _cycleRadarBuffer);
+                    Plugin.ReportStore.SetRadarSnapshot(_currentDateStr, _currentTotalDays, _cycleRadarBuffer, _radarTargetDbIndices);
                 Plugin.Log.LogInfo($"[DynamicPotential] Club Radar refreshed in {_cycleStopwatch.Elapsed.TotalSeconds:F2}s ({_currentDateStr}, {_cycleRadarBuffer.Count} flagged players).");
                 return;
             }
