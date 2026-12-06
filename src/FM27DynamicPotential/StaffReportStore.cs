@@ -25,6 +25,36 @@ internal enum RadarStatus
     InjuryRisk = 4
 }
 
+internal enum TrainingAdviceStatus
+{
+    ManageLoad = 0,
+    PushIntensity = 1,
+    LoanOrBTeam = 2,
+    LowDrive = 3,
+    OnSchedule = 4
+}
+
+internal sealed class ClubTrainingEntry
+{
+    public int UniqueId { get; init; }
+    public string PlayerName { get; init; } = "";
+    public int Age { get; init; }
+    public PlayerClubRelation Relation { get; init; }
+    public TrainingAdviceStatus Status { get; init; }
+    public string Tag { get; init; } = "";
+    public string Summary { get; init; } = "";
+    public int CA { get; init; }
+    public int PA { get; init; }
+    public bool IsNearCeiling { get; init; }
+    public int Professionalism { get; init; }
+    public int Ambition { get; init; }
+    public int Determination { get; init; }
+    public int SeasonMinutes { get; init; }
+    public int DaysMissed { get; init; }
+    public string TeamName { get; init; } = "";
+    public string Position { get; init; } = "";
+}
+
 internal sealed class ClubRadarEntry
 {
     public int UniqueId { get; init; }
@@ -77,6 +107,7 @@ internal sealed class StaffReportStore
     private readonly string _stateDir;
     private readonly List<StaffReportEntry> _entries = new();
     private readonly List<ClubRadarEntry> _radarEntries = new();
+    private readonly List<ClubTrainingEntry> _trainingEntries = new();
     private readonly List<int> _humanClubDbIndices = new();
     private readonly object _sync = new();
 
@@ -134,6 +165,37 @@ internal sealed class StaffReportStore
         lock (_sync) return new List<ClubRadarEntry>(_radarEntries);
     }
 
+    public int TrainingCount
+    {
+        get
+        {
+            lock (_sync) return _trainingEntries.Count;
+        }
+    }
+
+    public List<ClubTrainingEntry> GetTrainingSnapshot()
+    {
+        lock (_sync) return new List<ClubTrainingEntry>(_trainingEntries);
+    }
+
+    public void SetTrainingSnapshot(IReadOnlyList<ClubTrainingEntry> entries)
+    {
+        lock (_sync)
+        {
+            _trainingEntries.Clear();
+            _trainingEntries.AddRange(entries);
+            _trainingEntries.Sort((a, b) =>
+            {
+                int cmp = a.Status.CompareTo(b.Status);
+                if (cmp != 0) return cmp;
+                cmp = (b.PA - b.CA).CompareTo(a.PA - a.CA);
+                if (cmp != 0) return cmp;
+                return string.Compare(a.PlayerName, b.PlayerName, StringComparison.OrdinalIgnoreCase);
+            });
+            SaveTrainingLocked();
+        }
+    }
+
     public List<int> GetHumanClubDbIndicesSnapshot()
     {
         lock (_sync) return new List<int>(_humanClubDbIndices);
@@ -173,6 +235,7 @@ internal sealed class StaffReportStore
             SaveKey = string.IsNullOrWhiteSpace(saveKey) ? "default" : saveKey;
             _entries.Clear();
             _radarEntries.Clear();
+            _trainingEntries.Clear();
             _humanClubDbIndices.Clear();
             RadarUpdatedDate = "";
             LastRadarRefreshTotalDays = -1;
@@ -236,6 +299,7 @@ internal sealed class StaffReportStore
             }
 
             LoadRadarLocked();
+            LoadTrainingLocked();
         }
     }
 
@@ -601,4 +665,98 @@ internal sealed class StaffReportStore
 
     private static string UnescapeField(string? value)
         => string.IsNullOrEmpty(value) ? "" : value.Trim();
+
+    private string GetTrainingFilePath() => Path.Combine(_stateDir, $"{SaveKey}.training.tsv");
+
+    private void LoadTrainingLocked()
+    {
+        string path = GetTrainingFilePath();
+        if (!File.Exists(path)) return;
+
+        try
+        {
+            foreach (string line in File.ReadAllLines(path, Encoding.UTF8))
+            {
+                if (string.IsNullOrWhiteSpace(line) || line.StartsWith("#")) continue;
+                string[] cols = line.Split('\t');
+                if (cols.Length < 15) continue;
+
+                if (!int.TryParse(cols[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out int uid)) continue;
+                if (!int.TryParse(cols[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out int age)) continue;
+                if (!Enum.TryParse<PlayerClubRelation>(cols[3], out var relation)) relation = PlayerClubRelation.Squad;
+                if (!Enum.TryParse<TrainingAdviceStatus>(cols[4], out var status)) status = TrainingAdviceStatus.OnSchedule;
+                int.TryParse(cols[7], NumberStyles.Integer, CultureInfo.InvariantCulture, out int ca);
+                int.TryParse(cols[8], NumberStyles.Integer, CultureInfo.InvariantCulture, out int pa);
+                bool nearCeiling = cols[9] == "1";
+                int.TryParse(cols[10], NumberStyles.Integer, CultureInfo.InvariantCulture, out int prof);
+                int.TryParse(cols[11], NumberStyles.Integer, CultureInfo.InvariantCulture, out int amb);
+                int.TryParse(cols[12], NumberStyles.Integer, CultureInfo.InvariantCulture, out int det);
+                int.TryParse(cols[13], NumberStyles.Integer, CultureInfo.InvariantCulture, out int mins);
+                int.TryParse(cols[14], NumberStyles.Integer, CultureInfo.InvariantCulture, out int daysMissed);
+
+                _trainingEntries.Add(new ClubTrainingEntry
+                {
+                    UniqueId = uid,
+                    PlayerName = UnescapeField(cols[1]),
+                    Age = age,
+                    Relation = relation,
+                    Status = status,
+                    Tag = UnescapeField(cols[5]),
+                    Summary = UnescapeField(cols[6]),
+                    CA = ca,
+                    PA = pa,
+                    IsNearCeiling = nearCeiling,
+                    Professionalism = prof,
+                    Ambition = amb,
+                    Determination = det,
+                    SeasonMinutes = mins,
+                    DaysMissed = daysMissed,
+                    TeamName = cols.Length > 15 ? UnescapeField(cols[15]) : "",
+                    Position = cols.Length > 16 ? UnescapeField(cols[16]) : ""
+                });
+            }
+        }
+        catch (Exception ex)
+        {
+            Plugin.Log.LogWarning($"[DynamicPotential] Failed to load club training: {ex.Message}");
+        }
+    }
+
+    private void SaveTrainingLocked()
+    {
+        try
+        {
+            Directory.CreateDirectory(_stateDir);
+            var sb = new StringBuilder();
+            sb.AppendLine("# UniqueId\tPlayerName\tAge\tRelation\tStatus\tTag\tSummary\tCA\tPA\tNearCeiling\tProf\tAmb\tDet\tSeasonMinutes\tDaysMissed\tTeamName\tPosition");
+
+            foreach (var e in _trainingEntries)
+            {
+                sb.Append(e.UniqueId.ToString(CultureInfo.InvariantCulture)).Append('\t')
+                  .Append(EscapeField(e.PlayerName)).Append('\t')
+                  .Append(e.Age.ToString(CultureInfo.InvariantCulture)).Append('\t')
+                  .Append(e.Relation.ToString()).Append('\t')
+                  .Append(e.Status.ToString()).Append('\t')
+                  .Append(EscapeField(e.Tag)).Append('\t')
+                  .Append(EscapeField(e.Summary)).Append('\t')
+                  .Append(e.CA.ToString(CultureInfo.InvariantCulture)).Append('\t')
+                  .Append(e.PA.ToString(CultureInfo.InvariantCulture)).Append('\t')
+                  .Append(e.IsNearCeiling ? "1" : "0").Append('\t')
+                  .Append(e.Professionalism.ToString(CultureInfo.InvariantCulture)).Append('\t')
+                  .Append(e.Ambition.ToString(CultureInfo.InvariantCulture)).Append('\t')
+                  .Append(e.Determination.ToString(CultureInfo.InvariantCulture)).Append('\t')
+                  .Append(e.SeasonMinutes.ToString(CultureInfo.InvariantCulture)).Append('\t')
+                  .Append(e.DaysMissed.ToString(CultureInfo.InvariantCulture)).Append('\t')
+                  .Append(EscapeField(e.TeamName)).Append('\t')
+                  .Append(EscapeField(e.Position))
+                  .AppendLine();
+            }
+
+            File.WriteAllText(GetTrainingFilePath(), sb.ToString(), Encoding.UTF8);
+        }
+        catch (Exception ex)
+        {
+            Plugin.Log.LogWarning($"[DynamicPotential] Failed to save club training: {ex.Message}");
+        }
+    }
 }

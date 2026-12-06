@@ -13,7 +13,7 @@ internal sealed class StaffReportOverlay : MonoBehaviour
 
     private bool _stylesInitialized;
     private bool _windowOpen;
-    private Rect _windowRect = new(0f, 0f, 780f, 580f);
+    private Rect _windowRect = new(0f, 0f, 840f, 590f);
     private bool _windowRectInitialized;
 
     // Drag & click-outside swallow state
@@ -25,18 +25,25 @@ internal sealed class StaffReportOverlay : MonoBehaviour
     private int _toastNewCount;
     private float _toastExpireRealtime = -1f;
 
-    // Top-level view: 0 = Reports, 1 = Club Radar
+    // Top-level view: 0 = Reports, 1 = Growth, 2 = At Risk, 3 = Training
     private int _activeTab;
+    private readonly int[] _tabPages = new int[4];
 
-    // Reports Filters & Pagination
+    // Reports Filters
     private int _categoryFilter; // 0 = All, 1 = Growth, 2 = Concerns
     private int _selectedCycleIndex; // 0 = All Cycles, >0 = specific cycle from _cycleOptions
-    private int _reportsPage;
     private readonly List<int> _cycleOptions = new();
 
-    // Radar Filters & Pagination
-    private int _radarFilter; // 0 = All, 1 = Trending Up, 2 = At Risk, 3 = Loans Only
-    private int _radarPage;
+    // Dynamic Sub-Team Filters (for Growth, At Risk, Training)
+    private sealed class TeamFilterChip
+    {
+        public string Key = "";
+        public string Label = "";
+        public Rect Rect;
+    }
+
+    private string _selectedTeamKey = "__ALL__";
+    private readonly List<TeamFilterChip> _teamChips = new();
 
     // Cached textures & styles (using only non-stripped GUI.Box / GUI.Label)
     private GUIContent? _emptyContent;
@@ -82,7 +89,9 @@ internal sealed class StaffReportOverlay : MonoBehaviour
     private Rect _headerDragRect;
     private Rect _closeBtnRect;
     private Rect _tabReportsRect;
-    private Rect _tabRadarRect;
+    private Rect _tabGrowthRect;
+    private Rect _tabRiskRect;
+    private Rect _tabTrainingRect;
 
     private Rect _filterAllRect;
     private Rect _filterGrowthRect;
@@ -91,10 +100,6 @@ internal sealed class StaffReportOverlay : MonoBehaviour
     private Rect _cycleNextRect;
     private Rect _markReadRect;
 
-    private Rect _radarAllRect;
-    private Rect _radarUpRect;
-    private Rect _radarRiskRect;
-    private Rect _radarLoansRect;
     private Rect _radarRefreshRect;
 
     private Rect _pagePrevRect;
@@ -111,7 +116,7 @@ internal sealed class StaffReportOverlay : MonoBehaviour
         int dur = Plugin.ModCfg.NotificationDurationSeconds.Value;
         _toastExpireRealtime = dur > 0 ? Time.realtimeSinceStartup + dur : -1f;
         _selectedCycleIndex = 0;
-        _reportsPage = 0;
+        _tabPages[0] = 0;
     }
 
     public void ToggleWindow()
@@ -228,9 +233,9 @@ internal sealed class StaffReportOverlay : MonoBehaviour
             float scrollY = mouse.scroll.ReadValue().y;
             if (Mathf.Abs(scrollY) > 0.1f && _windowRect.Contains(mouseGui) && _totalPages > 1)
             {
-                ref int page = ref (_activeTab == 0 ? ref _reportsPage : ref _radarPage);
-                if (scrollY < 0f && page < _totalPages - 1) page++;
-                else if (scrollY > 0f && page > 0) page--;
+                int page = _tabPages[_activeTab];
+                if (scrollY < 0f && page < _totalPages - 1) _tabPages[_activeTab] = page + 1;
+                else if (scrollY > 0f && page > 0) _tabPages[_activeTab] = page - 1;
             }
 
             if (!clicked) return;
@@ -250,7 +255,9 @@ internal sealed class StaffReportOverlay : MonoBehaviour
                 return;
             }
             if (_tabReportsRect.Contains(mouseGui)) { _activeTab = 0; return; }
-            if (_tabRadarRect.Contains(mouseGui)) { _activeTab = 1; return; }
+            if (_tabGrowthRect.Contains(mouseGui)) { _activeTab = 1; return; }
+            if (_tabRiskRect.Contains(mouseGui)) { _activeTab = 2; return; }
+            if (_tabTrainingRect.Contains(mouseGui)) { _activeTab = 3; return; }
 
             if (_headerDragRect.Contains(mouseGui))
             {
@@ -261,19 +268,19 @@ internal sealed class StaffReportOverlay : MonoBehaviour
 
             if (_activeTab == 0)
             {
-                if (_filterAllRect.Contains(mouseGui)) { _categoryFilter = 0; _reportsPage = 0; return; }
-                if (_filterGrowthRect.Contains(mouseGui)) { _categoryFilter = 1; _reportsPage = 0; return; }
-                if (_filterConcernsRect.Contains(mouseGui)) { _categoryFilter = 2; _reportsPage = 0; return; }
+                if (_filterAllRect.Contains(mouseGui)) { _categoryFilter = 0; _tabPages[0] = 0; return; }
+                if (_filterGrowthRect.Contains(mouseGui)) { _categoryFilter = 1; _tabPages[0] = 0; return; }
+                if (_filterConcernsRect.Contains(mouseGui)) { _categoryFilter = 2; _tabPages[0] = 0; return; }
                 if (_cyclePrevRect.Contains(mouseGui) && _cycleOptions.Count > 0)
                 {
                     _selectedCycleIndex = (_selectedCycleIndex - 1 + (_cycleOptions.Count + 1)) % (_cycleOptions.Count + 1);
-                    _reportsPage = 0;
+                    _tabPages[0] = 0;
                     return;
                 }
                 if (_cycleNextRect.Contains(mouseGui) && _cycleOptions.Count > 0)
                 {
                     _selectedCycleIndex = (_selectedCycleIndex + 1) % (_cycleOptions.Count + 1);
-                    _reportsPage = 0;
+                    _tabPages[0] = 0;
                     return;
                 }
                 if (_markReadRect.Contains(mouseGui))
@@ -281,23 +288,28 @@ internal sealed class StaffReportOverlay : MonoBehaviour
                     Plugin.ReportStore.MarkAllRead();
                     return;
                 }
-                if (_pagePrevRect.Contains(mouseGui) && _reportsPage > 0) { _reportsPage--; return; }
-                if (_pageNextRect.Contains(mouseGui) && _reportsPage < _totalPages - 1) { _reportsPage++; return; }
             }
             else
             {
-                if (_radarAllRect.Contains(mouseGui)) { _radarFilter = 0; _radarPage = 0; return; }
-                if (_radarUpRect.Contains(mouseGui)) { _radarFilter = 1; _radarPage = 0; return; }
-                if (_radarRiskRect.Contains(mouseGui)) { _radarFilter = 2; _radarPage = 0; return; }
-                if (_radarLoansRect.Contains(mouseGui)) { _radarFilter = 3; _radarPage = 0; return; }
+                for (int i = 0; i < _teamChips.Count; i++)
+                {
+                    if (_teamChips[i].Rect.Contains(mouseGui))
+                    {
+                        _selectedTeamKey = _teamChips[i].Key;
+                        _tabPages[_activeTab] = 0;
+                        return;
+                    }
+                }
                 if (_radarRefreshRect.Contains(mouseGui))
                 {
                     Plugin.Bridge.RequestRadarRefresh();
                     return;
                 }
-                if (_pagePrevRect.Contains(mouseGui) && _radarPage > 0) { _radarPage--; return; }
-                if (_pageNextRect.Contains(mouseGui) && _radarPage < _totalPages - 1) { _radarPage++; return; }
             }
+
+            int curPage = _tabPages[_activeTab];
+            if (_pagePrevRect.Contains(mouseGui) && curPage > 0) { _tabPages[_activeTab] = curPage - 1; return; }
+            if (_pageNextRect.Contains(mouseGui) && curPage < _totalPages - 1) { _tabPages[_activeTab] = curPage + 1; return; }
         }
         else if (_toastNewCount > 0 && clicked)
         {
@@ -355,23 +367,38 @@ internal sealed class StaffReportOverlay : MonoBehaviour
 
         var store = Plugin.ReportStore;
 
-        // Header + Top View Tabs
-        GUI.Label(new Rect(x + 16f, y + 8f, w - 290f, 24f), new GUIContent($"{store.ClubName} — Player Development"), _styleTitle!);
-        GUI.Label(new Rect(x + 16f, y + 32f, w - 290f, 20f), new GUIContent($"From: {store.AssistantName}"), _styleSubtitle!);
+        // Header + 4 Top View Tabs
+        GUI.Label(new Rect(x + 16f, y + 8f, w - 455f, 24f), new GUIContent($"{store.ClubName} — Player Development"), _styleTitle!);
+        GUI.Label(new Rect(x + 16f, y + 32f, w - 455f, 20f), new GUIContent($"From: {store.AssistantName}"), _styleSubtitle!);
 
-        _tabReportsRect = new Rect(x + w - 268f, y + 14f, 94f, 28f);
-        _tabRadarRect = new Rect(x + w - 168f, y + 14f, 118f, 28f);
+        var radarAll = store.GetRadarSnapshot();
+        int growthCount = 0;
+        int riskCount = 0;
+        for (int i = 0; i < radarAll.Count; i++)
+        {
+            if (radarAll[i].IsPositive) growthCount++;
+            else riskCount++;
+        }
+
+        _tabReportsRect = new Rect(x + w - 436f, y + 14f, 82f, 28f);
+        _tabGrowthRect = new Rect(x + w - 348f, y + 14f, 96f, 28f);
+        _tabRiskRect = new Rect(x + w - 246f, y + 14f, 96f, 28f);
+        _tabTrainingRect = new Rect(x + w - 144f, y + 14f, 98f, 28f);
         _closeBtnRect = new Rect(x + w - 40f, y + 14f, 26f, 28f);
-        _headerDragRect = new Rect(x, y, w - 275f, 58f);
+        _headerDragRect = new Rect(x, y, w - 444f, 58f);
 
         DrawButtonBox(_tabReportsRect, "Reports", _activeTab == 0, mouseGui);
-        DrawButtonBox(_tabRadarRect, $"Club Radar ({store.RadarCount})", _activeTab == 1, mouseGui);
+        DrawButtonBox(_tabGrowthRect, $"Growth ({growthCount})", _activeTab == 1, mouseGui);
+        DrawButtonBox(_tabRiskRect, $"At Risk ({riskCount})", _activeTab == 2, mouseGui);
+        DrawButtonBox(_tabTrainingRect, $"Training ({store.TrainingCount})", _activeTab == 3, mouseGui);
         DrawButtonBox(_closeBtnRect, "X", false, mouseGui);
 
         if (_activeTab == 0)
             DrawReportsTab(x, y, w, h, store, mouseGui);
+        else if (_activeTab == 1 || _activeTab == 2)
+            DrawGrowthOrRiskTab(x, y, w, h, store, radarAll, _activeTab == 1, mouseGui);
         else
-            DrawRadarTab(x, y, w, h, store, mouseGui);
+            DrawTrainingTab(x, y, w, h, store, mouseGui);
     }
 
     [HideFromIl2Cpp]
@@ -418,8 +445,8 @@ internal sealed class StaffReportOverlay : MonoBehaviour
         }
 
         _totalPages = Math.Max(1, (filtered.Count + CardsPerPage - 1) / CardsPerPage);
-        if (_reportsPage >= _totalPages) _reportsPage = _totalPages - 1;
-        if (_reportsPage < 0) _reportsPage = 0;
+        if (_tabPages[0] >= _totalPages) _tabPages[0] = _totalPages - 1;
+        if (_tabPages[0] < 0) _tabPages[0] = 0;
 
         float bodyY = y + 104f;
         float bodyW = w - 32f;
@@ -434,7 +461,7 @@ internal sealed class StaffReportOverlay : MonoBehaviour
         }
         else
         {
-            int start = _reportsPage * CardsPerPage;
+            int start = _tabPages[0] * CardsPerPage;
             int end = Math.Min(filtered.Count, start + CardsPerPage);
             float cy = bodyY;
             float maxY = y + h - 42f;
@@ -454,40 +481,36 @@ internal sealed class StaffReportOverlay : MonoBehaviour
         DrawFooterPagination(
             x, y, w, h,
             $"Reports: {filtered.Count}/{allEntries.Count} • Unread: {store.UnreadCount} • Toggle: {GetToggleKeyLabel()}",
-            _reportsPage, _totalPages, mouseGui);
+            _tabPages[0], _totalPages, mouseGui);
     }
 
     [HideFromIl2Cpp]
-    private void DrawRadarTab(float x, float y, float w, float h, StaffReportStore store, Vector2 mouseGui)
+    private void DrawGrowthOrRiskTab(float x, float y, float w, float h, StaffReportStore store, List<ClubRadarEntry> allRadar, bool positiveOnly, Vector2 mouseGui)
     {
-        var allRadar = store.GetRadarSnapshot();
-
-        float ty = y + 66f;
-        _radarAllRect = new Rect(x + 16f, ty, 64f, 26f);
-        _radarUpRect = new Rect(x + 86f, ty, 102f, 26f);
-        _radarRiskRect = new Rect(x + 194f, ty, 88f, 26f);
-        _radarLoansRect = new Rect(x + 288f, ty, 98f, 26f);
-        _radarRefreshRect = new Rect(x + w - 106f, ty, 90f, 26f);
-
-        DrawButtonBox(_radarAllRect, "All", _radarFilter == 0, mouseGui);
-        DrawButtonBox(_radarUpRect, "Trending Up", _radarFilter == 1, mouseGui);
-        DrawButtonBox(_radarRiskRect, "At Risk", _radarFilter == 2, mouseGui);
-        DrawButtonBox(_radarLoansRect, "Loans Only", _radarFilter == 3, mouseGui);
-        DrawButtonBox(_radarRefreshRect, "Refresh", false, mouseGui);
-
-        var filtered = new List<ClubRadarEntry>(allRadar.Count);
+        var tabItems = new List<ClubRadarEntry>(allRadar.Count);
         for (int i = 0; i < allRadar.Count; i++)
         {
-            var e = allRadar[i];
-            if (_radarFilter == 1 && !e.IsPositive) continue;
-            if (_radarFilter == 2 && e.IsPositive) continue;
-            if (_radarFilter == 3 && e.Relation == PlayerClubRelation.Squad) continue;
-            filtered.Add(e);
+            if (allRadar[i].IsPositive == positiveOnly)
+                tabItems.Add(allRadar[i]);
         }
 
+        BuildDynamicTeamChips(
+            x, y + 66f, w, store.ClubName, mouseGui,
+            tabItems.Count,
+            i => (tabItems[i].Relation, tabItems[i].TeamName));
+
+        var filtered = new List<ClubRadarEntry>(tabItems.Count);
+        for (int i = 0; i < tabItems.Count; i++)
+        {
+            var e = tabItems[i];
+            if (MatchesSelectedTeam(e.Relation, e.TeamName, store.ClubName))
+                filtered.Add(e);
+        }
+
+        int tabIdx = positiveOnly ? 1 : 2;
         _totalPages = Math.Max(1, (filtered.Count + CardsPerPage - 1) / CardsPerPage);
-        if (_radarPage >= _totalPages) _radarPage = _totalPages - 1;
-        if (_radarPage < 0) _radarPage = 0;
+        if (_tabPages[tabIdx] >= _totalPages) _tabPages[tabIdx] = _totalPages - 1;
+        if (_tabPages[tabIdx] < 0) _tabPages[tabIdx] = 0;
 
         float bodyY = y + 104f;
         float bodyW = w - 32f;
@@ -495,14 +518,14 @@ internal sealed class StaffReportOverlay : MonoBehaviour
 
         if (filtered.Count == 0)
         {
-            GUI.Label(
-                new Rect(x + 24f, bodyY + 20f, bodyW - 16f, 60f),
-                new GUIContent("No players currently flagged on your Club Radar.\nThe radar updates automatically after each evaluation cycle (or click Refresh after a cycle)."),
-                _styleCardBody!);
+            string emptyMsg = positiveOnly
+                ? "No players currently projected for a potential boost in this filter.\nPlayers appear here once they accumulate strong match ratings and minutes."
+                : "No players currently flagged at risk of potential loss in this filter.";
+            GUI.Label(new Rect(x + 24f, bodyY + 20f, bodyW - 16f, 60f), new GUIContent(emptyMsg), _styleCardBody!);
         }
         else
         {
-            int start = _radarPage * CardsPerPage;
+            int start = _tabPages[tabIdx] * CardsPerPage;
             int end = Math.Min(filtered.Count, start + CardsPerPage);
             float cy = bodyY;
             float maxY = y + h - 42f;
@@ -520,10 +543,161 @@ internal sealed class StaffReportOverlay : MonoBehaviour
         }
 
         string dateLabel = string.IsNullOrWhiteSpace(store.RadarUpdatedDate) ? "Pending cycle" : store.RadarUpdatedDate;
+        string tabTitle = positiveOnly ? "Growth" : "At Risk";
         DrawFooterPagination(
             x, y, w, h,
-            $"Radar as of {dateLabel} • Showing {filtered.Count}/{allRadar.Count} • Toggle: {GetToggleKeyLabel()}",
-            _radarPage, _totalPages, mouseGui);
+            $"{tabTitle} as of {dateLabel} • Showing {filtered.Count}/{tabItems.Count} • Toggle: {GetToggleKeyLabel()}",
+            _tabPages[tabIdx], _totalPages, mouseGui);
+    }
+
+    [HideFromIl2Cpp]
+    private void DrawTrainingTab(float x, float y, float w, float h, StaffReportStore store, Vector2 mouseGui)
+    {
+        var allTraining = store.GetTrainingSnapshot();
+
+        BuildDynamicTeamChips(
+            x, y + 66f, w, store.ClubName, mouseGui,
+            allTraining.Count,
+            i => (allTraining[i].Relation, allTraining[i].TeamName));
+
+        var filtered = new List<ClubTrainingEntry>(allTraining.Count);
+        for (int i = 0; i < allTraining.Count; i++)
+        {
+            var e = allTraining[i];
+            if (MatchesSelectedTeam(e.Relation, e.TeamName, store.ClubName))
+                filtered.Add(e);
+        }
+
+        _totalPages = Math.Max(1, (filtered.Count + CardsPerPage - 1) / CardsPerPage);
+        if (_tabPages[3] >= _totalPages) _tabPages[3] = _totalPages - 1;
+        if (_tabPages[3] < 0) _tabPages[3] = 0;
+
+        float bodyY = y + 104f;
+        float bodyW = w - 32f;
+        bool showDebug = Plugin.ModCfg.ShowExactNumbersInReport.Value;
+
+        if (filtered.Count == 0)
+        {
+            GUI.Label(
+                new Rect(x + 24f, bodyY + 20f, bodyW - 16f, 60f),
+                new GUIContent("No training development profiles available yet.\nClick Refresh to scan your squad, B-team, youth teams and loaned players."),
+                _styleCardBody!);
+        }
+        else
+        {
+            int start = _tabPages[3] * CardsPerPage;
+            int end = Math.Min(filtered.Count, start + CardsPerPage);
+            float cy = bodyY;
+            float maxY = y + h - 42f;
+
+            for (int i = start; i < end; i++)
+            {
+                var e = filtered[i];
+                float msgH = EstimateTextHeight(e.Summary, bodyW - 24f);
+                float cardH = 38f + msgH + (showDebug ? 20f : 6f);
+                if (cy + cardH > maxY) break;
+
+                DrawTrainingCard(new Rect(x + 16f, cy, bodyW, cardH), e, msgH, showDebug);
+                cy += cardH + 8f;
+            }
+        }
+
+        string dateLabel = string.IsNullOrWhiteSpace(store.RadarUpdatedDate) ? "Pending cycle" : store.RadarUpdatedDate;
+        DrawFooterPagination(
+            x, y, w, h,
+            $"Training Advice as of {dateLabel} • Showing {filtered.Count}/{allTraining.Count} • Toggle: {GetToggleKeyLabel()}",
+            _tabPages[3], _totalPages, mouseGui);
+    }
+
+    [HideFromIl2Cpp]
+    private void BuildDynamicTeamChips(
+        float x,
+        float ty,
+        float w,
+        string clubName,
+        Vector2 mouseGui,
+        int itemCount,
+        Func<int, (PlayerClubRelation Relation, string TeamName)> selector)
+    {
+        var teamCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        int loanCount = 0;
+
+        for (int i = 0; i < itemCount; i++)
+        {
+            var (rel, rawTeam) = selector(i);
+            if (rel == PlayerClubRelation.LoanedOut)
+            {
+                loanCount++;
+                continue;
+            }
+
+            string team = string.IsNullOrWhiteSpace(rawTeam) ? clubName : rawTeam;
+            teamCounts[team] = teamCounts.TryGetValue(team, out int c) ? c + 1 : 1;
+        }
+
+        var orderedTeams = new List<string>(teamCounts.Keys);
+        orderedTeams.Sort((a, b) =>
+        {
+            int ra = GetTeamSortRank(a, clubName);
+            int rb = GetTeamSortRank(b, clubName);
+            if (ra != rb) return ra.CompareTo(rb);
+            return string.Compare(a, b, StringComparison.OrdinalIgnoreCase);
+        });
+
+        _teamChips.Clear();
+        _teamChips.Add(new TeamFilterChip { Key = "__ALL__", Label = $"All ({itemCount})" });
+        for (int i = 0; i < orderedTeams.Count; i++)
+        {
+            string t = orderedTeams[i];
+            _teamChips.Add(new TeamFilterChip { Key = t, Label = $"{t} ({teamCounts[t]})" });
+        }
+        if (loanCount > 0)
+            _teamChips.Add(new TeamFilterChip { Key = "__LOANS__", Label = $"Loans ({loanCount})" });
+
+        bool selectedExists = false;
+        for (int i = 0; i < _teamChips.Count; i++)
+        {
+            if (string.Equals(_teamChips[i].Key, _selectedTeamKey, StringComparison.OrdinalIgnoreCase))
+            {
+                selectedExists = true;
+                break;
+            }
+        }
+        if (!selectedExists) _selectedTeamKey = "__ALL__";
+
+        _radarRefreshRect = new Rect(x + w - 98f, ty, 82f, 26f);
+        DrawButtonBox(_radarRefreshRect, "Refresh", false, mouseGui);
+
+        float cx = x + 16f;
+        float maxRight = _radarRefreshRect.x - 8f;
+        for (int i = 0; i < _teamChips.Count; i++)
+        {
+            var chip = _teamChips[i];
+            float chipW = Math.Clamp(chip.Label.Length * 7.2f + 16f, 54f, 165f);
+            if (cx + chipW > maxRight) break;
+            chip.Rect = new Rect(cx, ty, chipW, 26f);
+            DrawButtonBox(chip.Rect, chip.Label, string.Equals(_selectedTeamKey, chip.Key, StringComparison.OrdinalIgnoreCase), mouseGui);
+            cx += chipW + 6f;
+        }
+    }
+
+    private static int GetTeamSortRank(string teamName, string clubName)
+    {
+        if (string.Equals(teamName, clubName, StringComparison.OrdinalIgnoreCase)) return 0;
+        if (teamName.EndsWith(" B", StringComparison.OrdinalIgnoreCase) || teamName.Contains(" B ", StringComparison.OrdinalIgnoreCase)) return 1;
+        if (teamName.Contains("23", StringComparison.Ordinal)) return 2;
+        if (teamName.Contains("21", StringComparison.Ordinal)) return 3;
+        if (teamName.Contains("19", StringComparison.Ordinal)) return 4;
+        return 5;
+    }
+
+    private bool MatchesSelectedTeam(PlayerClubRelation rel, string rawTeam, string clubName)
+    {
+        if (_selectedTeamKey == "__ALL__") return true;
+        if (_selectedTeamKey == "__LOANS__") return rel == PlayerClubRelation.LoanedOut;
+        if (rel == PlayerClubRelation.LoanedOut) return false;
+        string team = string.IsNullOrWhiteSpace(rawTeam) ? clubName : rawTeam;
+        return string.Equals(team, _selectedTeamKey, StringComparison.OrdinalIgnoreCase);
     }
 
     private void DrawFooterPagination(float x, float y, float w, float h, string leftText, int page, int totalPages, Vector2 mouseGui)
@@ -616,6 +790,48 @@ internal sealed class StaffReportOverlay : MonoBehaviour
             GUI.Label(
                 new Rect(rect.x + 12f, rect.y + 32f + msgH, rect.width - 24f, 18f),
                 new GUIContent($"[Debug CA: {e.CA} | PA: {e.PA} | Gap: {gap} | CycleDelta: +{e.DeltaMinutes}m]"),
+                _styleCardDebug!);
+        }
+    }
+
+    [HideFromIl2Cpp]
+    private void DrawTrainingCard(Rect rect, ClubTrainingEntry e, float msgH, bool showDebug)
+    {
+        GUI.Box(rect, _emptyContent!, _styleCardBg!);
+
+        GUIStyle accent = e.Status switch
+        {
+            TrainingAdviceStatus.PushIntensity => _styleAccentGreen!,
+            TrainingAdviceStatus.OnSchedule => _styleAccentTeal!,
+            TrainingAdviceStatus.ManageLoad => _styleAccentRed!,
+            _ => _styleAccentAmber!
+        };
+        GUI.Box(new Rect(rect.x, rect.y, 4f, rect.height), _emptyContent!, accent);
+
+        string rel = FormatTeamBadge(e.Relation, e.TeamName);
+        string posBadge = string.IsNullOrWhiteSpace(e.Position) ? "" : $" [{e.Position}]";
+        int gap = Math.Max(0, e.PA - e.CA);
+
+        GUI.Label(
+            new Rect(rect.x + 12f, rect.y + 6f, rect.width - 280f, 20f),
+            new GUIContent($"{e.PlayerName} ({e.Age}y){posBadge} — [{e.Tag}]"),
+            _styleCardTitle!);
+
+        GUI.Label(
+            new Rect(rect.x + rect.width - 268f, rect.y + 6f, 258f, 20f),
+            new GUIContent($"{rel} • +{gap} Headroom • {e.SeasonMinutes}m"),
+            _styleCardMeta!);
+
+        GUI.Label(
+            new Rect(rect.x + 12f, rect.y + 28f, rect.width - 24f, msgH + 4f),
+            new GUIContent(e.Summary),
+            _styleCardBody!);
+
+        if (showDebug)
+        {
+            GUI.Label(
+                new Rect(rect.x + 12f, rect.y + 32f + msgH, rect.width - 24f, 18f),
+                new GUIContent($"[Debug CA: {e.CA} | PA: {e.PA} | Prof/Amb/Det: {e.Professionalism}/{e.Ambition}/{e.Determination} | NearCeiling: {e.IsNearCeiling}]"),
                 _styleCardDebug!);
         }
     }

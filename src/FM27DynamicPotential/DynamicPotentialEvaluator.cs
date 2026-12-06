@@ -594,4 +594,73 @@ internal static class DynamicPotentialEvaluator
 
     private static int GetOrDefault(int attrValue, int fallback) =>
         attrValue is >= 1 and <= 20 ? attrValue : fallback;
+
+    public static bool TryClassifyTraining(
+        in PlayerSnapshot p,
+        PlayerHistoryEntry? history,
+        ModConfig cfg,
+        out TrainingAdviceStatus status,
+        out string tag,
+        out string summary,
+        out bool isNearCeiling)
+    {
+        status = TrainingAdviceStatus.OnSchedule;
+        tag = "";
+        summary = "";
+        isNearCeiling = false;
+
+        if (p.IsRetired || p.CA <= 0 || p.PA <= 0 || p.Age < 16 || p.Age > 25)
+            return false;
+
+        int gap = p.PA - p.CA;
+        isNearCeiling = gap <= cfg.NearCeilingMaxGap.Value || p.CA >= (int)(p.PA * 0.85f);
+
+        int lastSeasonMins = history?.LastSeasonMinutes ?? 0;
+        int deltaMinutes = Math.Max(0, p.SeasonMinutes - lastSeasonMins);
+
+        if (p.IsCurrentlyInjured || p.DaysMissedThisSeason >= 45 || (p.InjuryProneness >= 15 && deltaMinutes >= 300))
+        {
+            status = TrainingAdviceStatus.ManageLoad;
+            tag = "Manage Load";
+            summary = p.IsCurrentlyInjured
+                ? $"Currently injured ({p.DaysMissedThisSeason}d missed) — keep training intensity low during recovery."
+                : $"High injury load ({p.DaysMissedThisSeason}d missed) — keep intensity at Medium/Normal and monitor fatigue.";
+            return true;
+        }
+
+        if (gap < 3)
+            return false;
+
+        if (!isNearCeiling &&
+            p.Age <= 23 &&
+            p.Professionalism >= 12 &&
+            (p.Ambition >= 12 || p.Determination >= 12))
+        {
+            status = TrainingAdviceStatus.PushIntensity;
+            tag = "Push Intensity";
+            summary = $"Large CA-to-PA gap ({gap} headroom) with strong mentality — High/Double intensity or individual focus recommended.";
+            return true;
+        }
+
+        if (!isNearCeiling && p.Age is >= 18 and <= 23 && p.SeasonMinutes < 300)
+        {
+            status = TrainingAdviceStatus.LoanOrBTeam;
+            tag = "Loan / B-Team";
+            summary = $"Has {gap} CA headroom but lacks match exposure ({p.SeasonMinutes}m) — rotate in B-Team/U23 or arrange a loan.";
+            return true;
+        }
+
+        if (!isNearCeiling && (p.Professionalism is >= 1 and <= 9 || p.Ambition is >= 1 and <= 9))
+        {
+            status = TrainingAdviceStatus.LowDrive;
+            tag = "Low Drive";
+            summary = "Low professionalism or ambition may slow development — consider mentoring with a Model Professional.";
+            return true;
+        }
+
+        status = TrainingAdviceStatus.OnSchedule;
+        tag = "On Schedule";
+        summary = $"Developing steadily with {gap} CA headroom remaining toward projected ceiling.";
+        return true;
+    }
 }
