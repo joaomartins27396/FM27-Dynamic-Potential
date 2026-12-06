@@ -238,6 +238,7 @@ internal sealed class InteropBridge
     private readonly Dictionary<int, (int Training, int Youth)> _clubFacilitiesCache = new();
     private readonly Queue<int> _pendingTeamIndices = new();
     private readonly Dictionary<int, string> _teamNameCache = new();
+    private readonly Dictionary<int, int> _uidToDbIndex = new();
     private readonly Queue<Stage1Candidate> _candidateQueue = new();
 
     // Summary counters
@@ -976,6 +977,7 @@ internal sealed class InteropBridge
             return;
 
         int uid = ReadInt(_bindings.Get(ref slot.UniqueIdKey));
+        if (uid != 0) _uidToDbIndex[uid] = slot.DbIndex;
         var clubTv = _bindings.Get(ref slot.ClubKey);
         var loanClubTv = _bindings.Get(ref slot.LoanClubKey);
         var divTv = _bindings.Get(ref slot.DivisionKey);
@@ -1483,6 +1485,39 @@ internal sealed class InteropBridge
 
         _phase = ScanPhase.Stage1PreFilter;
         return true;
+    }
+
+    public bool TryOpenPlayerProfile(int uniqueId)
+    {
+        if (uniqueId == 0 || !_uidToDbIndex.TryGetValue(uniqueId, out int dbIdx) || dbIdx < 0)
+        {
+            Plugin.Log.LogInfo($"[DynamicPotential] Profile navigation unavailable for UID={uniqueId} yet (click Refresh first).");
+            return false;
+        }
+
+        try
+        {
+            var tabsModule = Plugin.TabsModule ?? UnityEngine.Object.FindFirstObjectByType<GameWorldTabsAndBookmarksModule>();
+            if (tabsModule == null)
+            {
+                Plugin.Log.LogWarning("[DynamicPotential] GameWorldTabsAndBookmarksModule not found in scene.");
+                return false;
+            }
+
+            Plugin.TabsModule = tabsModule;
+            var evt = new NavigateToSiblingEntityEvent
+            {
+                SiblingEntity = TypedValue.Create(new PersonReference(dbIdx)),
+                SiblingReferenceID = PersonReference.Identifier
+            };
+            tabsModule.OnNavigateToSiblingEntityEvent(evt);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Plugin.Log.LogWarning($"[DynamicPotential] Failed to open player profile (UID={uniqueId}, DbIdx={dbIdx}): {ex.Message}");
+            return false;
+        }
     }
 
     private bool EvaluateAndApplyDetailSlot(DetailSlot dSlot)

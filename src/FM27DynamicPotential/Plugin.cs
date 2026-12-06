@@ -17,12 +17,13 @@ public class Plugin : BasePlugin
 {
     public const string PluginGuid = "com.fm27.dynamicpotential";
     public const string PluginName = "FM27 Dynamic Potential";
-    public const string PluginVersion = "2.2.0";
+    public const string PluginVersion = "2.3.0";
 
     internal static new ManualLogSource Log = null!;
     internal static Plugin Instance = null!;
     internal static GameInteropSubsystem? InteropSubsystem;
     internal static InteropDataHandler? DataHandler;
+    internal static GameWorldTabsAndBookmarksModule? TabsModule;
 
     internal static ModConfig ModCfg = null!;
     internal static SaveStateTracker StateTracker = null!;
@@ -175,5 +176,12 @@ internal static class InteropHooks
         {
             Plugin.Bridge.OnDateChangedEvent();
         }
+    }
+
+    [HarmonyPatch(typeof(GameWorldTabsAndBookmarksModule), nameof(GameWorldTabsAndBookmarksModule.Init))]
+    [HarmonyPostfix]
+    private static void OnTabsModuleInit(GameWorldTabsAndBookmarksModule __instance)
+    {
+        Plugin.TabsModule = __instance;
     }
 }

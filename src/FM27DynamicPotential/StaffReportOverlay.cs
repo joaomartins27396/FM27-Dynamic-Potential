@@ -105,6 +105,7 @@ internal sealed class StaffReportOverlay : MonoBehaviour
     private Rect _pagePrevRect;
     private Rect _pageNextRect;
     private int _totalPages = 1;
+    private readonly List<(Rect Rect, int UniqueId)> _cardHitTargets = new();
 
     public void NotifyNewReports(int newCount)
     {
@@ -310,6 +311,21 @@ internal sealed class StaffReportOverlay : MonoBehaviour
             int curPage = _tabPages[_activeTab];
             if (_pagePrevRect.Contains(mouseGui) && curPage > 0) { _tabPages[_activeTab] = curPage - 1; return; }
             if (_pageNextRect.Contains(mouseGui) && curPage < _totalPages - 1) { _tabPages[_activeTab] = curPage + 1; return; }
+
+            for (int i = 0; i < _cardHitTargets.Count; i++)
+            {
+                var target = _cardHitTargets[i];
+                if (target.Rect.Contains(mouseGui))
+                {
+                    if (Plugin.Bridge.TryOpenPlayerProfile(target.UniqueId))
+                    {
+                        _windowOpen = false;
+                        _isDragging = false;
+                        _swallowUntilRelease = true;
+                    }
+                    return;
+                }
+            }
         }
         else if (_toastNewCount > 0 && clicked)
         {
@@ -364,6 +380,7 @@ internal sealed class StaffReportOverlay : MonoBehaviour
         GUI.Box(_windowRect, _emptyContent!, _stylePanelBg!);
         GUI.Box(new Rect(x, y, w, 58f), _emptyContent!, _styleHeaderBg!);
         DrawBorder(_windowRect, 1f);
+        _cardHitTargets.Clear();
 
         var store = Plugin.ReportStore;
 
@@ -715,6 +732,7 @@ internal sealed class StaffReportOverlay : MonoBehaviour
     [HideFromIl2Cpp]
     private void DrawReportCard(Rect rect, StaffReportEntry e, float msgH, bool showDebug)
     {
+        _cardHitTargets.Add((rect, e.UniqueId));
         GUI.Box(rect, _emptyContent!, _styleCardBg!);
 
         GUIStyle accent = e.Category == ReportCategory.Growth
@@ -755,6 +773,7 @@ internal sealed class StaffReportOverlay : MonoBehaviour
     [HideFromIl2Cpp]
     private void DrawRadarCard(Rect rect, ClubRadarEntry e, float msgH, bool showDebug)
     {
+        _cardHitTargets.Add((rect, e.UniqueId));
         GUI.Box(rect, _emptyContent!, _styleCardBg!);
 
         GUIStyle accent = e.Status switch
@@ -797,6 +816,7 @@ internal sealed class StaffReportOverlay : MonoBehaviour
     [HideFromIl2Cpp]
     private void DrawTrainingCard(Rect rect, ClubTrainingEntry e, float msgH, bool showDebug)
     {
+        _cardHitTargets.Add((rect, e.UniqueId));
         GUI.Box(rect, _emptyContent!, _styleCardBg!);
 
         GUIStyle accent = e.Status switch
