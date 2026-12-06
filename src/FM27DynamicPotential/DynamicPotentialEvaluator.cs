@@ -609,11 +609,17 @@ internal static class DynamicPotentialEvaluator
         summary = "";
         isNearCeiling = false;
 
-        if (p.IsRetired || p.CA <= 0 || p.PA <= 0 || p.Age < 16 || p.Age > 25)
+        int maxProspectAge = p.IsGoalkeeper ? 25 : 23;
+        if (p.IsRetired || p.CA <= 0 || p.PA <= 0 || p.Age < 16 || p.Age > maxProspectAge)
             return false;
 
         int gap = p.PA - p.CA;
         isNearCeiling = gap <= cfg.NearCeilingMaxGap.Value || p.CA >= (int)(p.PA * 0.85f);
+        if (gap < 5)
+            return false;
+
+        int pot20 = StaffReportStore.NormalizePotential20(p.PA);
+        int upside20 = StaffReportStore.NormalizeUpside20(p.CA, p.PA, p.Age);
 
         int lastSeasonMins = history?.LastSeasonMinutes ?? 0;
         int deltaMinutes = Math.Max(0, p.SeasonMinutes - lastSeasonMins);
@@ -623,22 +629,21 @@ internal static class DynamicPotentialEvaluator
             status = TrainingAdviceStatus.ManageLoad;
             tag = "Manage Load";
             summary = p.IsCurrentlyInjured
-                ? $"Currently injured ({p.DaysMissedThisSeason}d missed) — keep training intensity low during recovery."
-                : $"High injury load ({p.DaysMissedThisSeason}d missed) — keep intensity at Medium/Normal and monitor fatigue.";
+                ? $"Currently injured ({p.DaysMissedThisSeason}d missed) — protect development with lighter training load during recovery."
+                : $"High injury load ({p.DaysMissedThisSeason}d missed) — keep training intensity moderate and monitor fatigue.";
             return true;
         }
 
-        if (gap < 3)
-            return false;
-
         if (!isNearCeiling &&
-            p.Age <= 23 &&
-            p.Professionalism >= 12 &&
-            (p.Ambition >= 12 || p.Determination >= 12))
+            pot20 >= 14 &&
+            upside20 >= 10 &&
+            (p.Professionalism == 0 || p.Professionalism >= 12))
         {
             status = TrainingAdviceStatus.PushIntensity;
-            tag = "Push Intensity";
-            summary = $"Large CA-to-PA gap ({gap} headroom) with strong mentality — High/Double intensity or individual focus recommended.";
+            tag = "Top Prospect";
+            summary = p.SeasonMinutes < 300
+                ? $"High-upside prospect (Pot {pot20}/20, Upside {upside20}/20) — prioritize competitive minutes (B-Team/Loan) and focused training."
+                : $"High-upside prospect (Pot {pot20}/20, Upside {upside20}/20) gaining match exposure ({p.SeasonMinutes}m) — keep regular football and high training focus.";
             return true;
         }
 
@@ -646,21 +651,21 @@ internal static class DynamicPotentialEvaluator
         {
             status = TrainingAdviceStatus.LoanOrBTeam;
             tag = "Loan / B-Team";
-            summary = $"Has {gap} CA headroom but lacks match exposure ({p.SeasonMinutes}m) — rotate in B-Team/U23 or arrange a loan.";
+            summary = $"Solid development room (Pot {pot20}/20, Upside {upside20}/20) but low minutes ({p.SeasonMinutes}m) — rotate in B-Team/U23 or arrange a loan.";
             return true;
         }
 
         if (!isNearCeiling && (p.Professionalism is >= 1 and <= 9 || p.Ambition is >= 1 and <= 9))
         {
             status = TrainingAdviceStatus.LowDrive;
-            tag = "Low Drive";
-            summary = "Low professionalism or ambition may slow development — consider mentoring with a Model Professional.";
+            tag = "Needs Mentoring";
+            summary = $"Good ceiling (Pot {pot20}/20) held back by lower drive — pair with a Model Professional mentor.";
             return true;
         }
 
         status = TrainingAdviceStatus.OnSchedule;
-        tag = "On Schedule";
-        summary = $"Developing steadily with {gap} CA headroom remaining toward projected ceiling.";
+        tag = "Developing";
+        summary = $"Developing steadily (Pot {pot20}/20, Upside {upside20}/20) with regular progression toward his ceiling.";
         return true;
     }
 }

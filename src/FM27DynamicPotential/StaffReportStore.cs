@@ -186,14 +186,41 @@ internal sealed class StaffReportStore
             _trainingEntries.AddRange(entries);
             _trainingEntries.Sort((a, b) =>
             {
-                int cmp = a.Status.CompareTo(b.Status);
-                if (cmp != 0) return cmp;
-                cmp = (b.PA - b.CA).CompareTo(a.PA - a.CA);
+                int scoreA = ComputeProspectSortScore(a);
+                int scoreB = ComputeProspectSortScore(b);
+                int cmp = scoreB.CompareTo(scoreA);
                 if (cmp != 0) return cmp;
                 return string.Compare(a.PlayerName, b.PlayerName, StringComparison.OrdinalIgnoreCase);
             });
             SaveTrainingLocked();
         }
+    }
+
+    public static int NormalizePotential20(int pa) =>
+        Math.Clamp((int)Math.Round(pa / 10.0), 1, 20);
+
+    public static int NormalizeUpside20(int ca, int pa, int age)
+    {
+        int gap = Math.Max(0, pa - ca);
+        float ageMult = age <= 18 ? 1.15f : (age <= 20 ? 1.05f : (age <= 22 ? 0.95f : (age <= 24 ? 0.80f : 0.65f)));
+        return Math.Clamp((int)Math.Round((gap / 2.5f) * ageMult), 1, 20);
+    }
+
+    public static int ComputeDrive20(int prof, int amb, int det)
+    {
+        int sum = 0, count = 0;
+        if (prof is >= 1 and <= 20) { sum += prof; count++; }
+        if (amb is >= 1 and <= 20) { sum += amb; count++; }
+        if (det is >= 1 and <= 20) { sum += det; count++; }
+        return count > 0 ? Math.Clamp((int)Math.Round((double)sum / count), 1, 20) : 0;
+    }
+
+    private static int ComputeProspectSortScore(ClubTrainingEntry e)
+    {
+        int pot = NormalizePotential20(e.PA);
+        int upside = NormalizeUpside20(e.CA, e.PA, e.Age);
+        int drive = ComputeDrive20(e.Professionalism, e.Ambition, e.Determination);
+        return (pot * 3) + (upside * 2) + (drive > 0 ? drive : 10);
     }
 
     public List<int> GetHumanClubDbIndicesSnapshot()

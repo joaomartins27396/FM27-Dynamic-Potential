@@ -1608,7 +1608,22 @@ internal sealed class InteropBridge
                     string dt = tv.DataType?.Name ?? "?";
                     string asStr = tv.AsString() ?? "";
                     string objStr = "";
-                    try { objStr = tv.Get()?.ToString() ?? ""; } catch { }
+                    try
+                    {
+                        var obj = tv.Get();
+                        objStr = obj?.ToString() ?? "";
+                        var dynRef = obj?.TryCast<DynamicReference>();
+                        if (dynRef != null)
+                        {
+                            var plist = new Il2CppSystem.Collections.Generic.List<PropertyID>();
+                            dynRef.GetProperties(plist);
+                            var names = new List<string>(plist.Count);
+                            for (int pi = 0; pi < plist.Count; pi++)
+                                names.Add($"{IdentifierUtils.GetName(plist[pi])}:{plist[pi].ID}");
+                            objStr = $"DynRef[{string.Join(",", names)}]";
+                        }
+                    }
+                    catch { }
                     return $"{dt}(str='{asStr}',obj='{objStr}')";
                 }
                 Plugin.Log.LogInfo(

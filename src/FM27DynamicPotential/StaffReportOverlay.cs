@@ -407,7 +407,7 @@ internal sealed class StaffReportOverlay : MonoBehaviour
         DrawButtonBox(_tabReportsRect, "Reports", _activeTab == 0, mouseGui);
         DrawButtonBox(_tabGrowthRect, $"Growth ({growthCount})", _activeTab == 1, mouseGui);
         DrawButtonBox(_tabRiskRect, $"At Risk ({riskCount})", _activeTab == 2, mouseGui);
-        DrawButtonBox(_tabTrainingRect, $"Training ({store.TrainingCount})", _activeTab == 3, mouseGui);
+        DrawButtonBox(_tabTrainingRect, $"Prospects ({store.TrainingCount})", _activeTab == 3, mouseGui);
         DrawButtonBox(_closeBtnRect, "X", false, mouseGui);
 
         if (_activeTab == 0)
@@ -622,7 +622,7 @@ internal sealed class StaffReportOverlay : MonoBehaviour
         string dateLabel = string.IsNullOrWhiteSpace(store.RadarUpdatedDate) ? "Pending cycle" : store.RadarUpdatedDate;
         DrawFooterPagination(
             x, y, w, h,
-            $"Training Advice as of {dateLabel} • Showing {filtered.Count}/{allTraining.Count} • Toggle: {GetToggleKeyLabel()}",
+            $"Prospects (0–20 scale) as of {dateLabel} • Showing {filtered.Count}/{allTraining.Count} • Toggle: {GetToggleKeyLabel()}",
             _tabPages[3], _totalPages, mouseGui);
     }
 
@@ -830,16 +830,19 @@ internal sealed class StaffReportOverlay : MonoBehaviour
 
         string rel = FormatTeamBadge(e.Relation, e.TeamName);
         string posBadge = string.IsNullOrWhiteSpace(e.Position) ? "" : $" [{e.Position}]";
-        int gap = Math.Max(0, e.PA - e.CA);
+        int pot20 = StaffReportStore.NormalizePotential20(e.PA);
+        int upside20 = StaffReportStore.NormalizeUpside20(e.CA, e.PA, e.Age);
+        int drive20 = StaffReportStore.ComputeDrive20(e.Professionalism, e.Ambition, e.Determination);
+        string drivePart = drive20 > 0 ? $" • Drive {drive20}/20" : "";
 
         GUI.Label(
-            new Rect(rect.x + 12f, rect.y + 6f, rect.width - 280f, 20f),
+            new Rect(rect.x + 12f, rect.y + 6f, rect.width - 335f, 20f),
             new GUIContent($"{e.PlayerName} ({e.Age}y){posBadge} — [{e.Tag}]"),
             _styleCardTitle!);
 
         GUI.Label(
-            new Rect(rect.x + rect.width - 268f, rect.y + 6f, 258f, 20f),
-            new GUIContent($"{rel} • +{gap} Headroom • {e.SeasonMinutes}m"),
+            new Rect(rect.x + rect.width - 323f, rect.y + 6f, 313f, 20f),
+            new GUIContent($"{rel} • Pot {pot20}/20 • Upside {upside20}/20{drivePart}"),
             _styleCardMeta!);
 
         GUI.Label(
