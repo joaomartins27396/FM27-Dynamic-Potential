@@ -113,6 +113,10 @@ internal sealed class InteropBridge
         public Bindings.Key PersonKey;
         public Bindings.Key TeamNameKey;
         public Bindings.Key TeamShortNameKey;
+        public Bindings.Key TrainingRatingKey;
+        public Bindings.Key TrainingWorkloadKey;
+        public Bindings.Key TrainingLoadKey;
+        public Bindings.Key TrainingIntensityKey;
         public readonly Dictionary<string, Bindings.Key> PropKeys = new();
 
         public bool Busy;
@@ -175,6 +179,8 @@ internal sealed class InteropBridge
     private readonly List<Stage1Candidate> _lastHumanClubCandidates = new();
     private readonly List<int> _radarTargetDbIndices = new();
     private int _radarTargetCursor;
+    private int _trainingProbeLoggedHuman;
+    private int _trainingProbeLoggedAi;
     private bool _isRadarOnlyRefresh;
 
     private readonly PreFilterSlot[] _preSlots = new PreFilterSlot[PreFilterSlotCount];
@@ -414,6 +420,12 @@ internal sealed class InteropBridge
                 var teamKey = BindChildProperty(ref dSlot.PersonKey, "Team", owner);
                 dSlot.TeamNameKey = BindChildProperty(ref teamKey, "Name", owner);
                 dSlot.TeamShortNameKey = BindChildProperty(ref teamKey, "ShortDisplayName", owner);
+
+                var ptKey = BindChildProperty(ref dSlot.PersonKey, "PlayerTraining", owner);
+                dSlot.TrainingRatingKey = BindChildProperty(ref ptKey, "TrainingRating", owner);
+                dSlot.TrainingWorkloadKey = BindChildProperty(ref ptKey, "Workload", owner);
+                dSlot.TrainingLoadKey = BindChildProperty(ref ptKey, "Load", owner);
+                dSlot.TrainingIntensityKey = BindChildProperty(ref ptKey, "TrainingIntensityOrRest", owner);
                 _detailSlots[i] = dSlot;
             }
 
@@ -1389,6 +1401,21 @@ internal sealed class InteropBridge
             TrainingFacilityRating = trainFac,
             YouthFacilityRating = youthFac
         };
+
+        bool isProbeHuman = TryMatchHumanClubRelation(r, out _);
+        if ((isProbeHuman && _trainingProbeLoggedHuman < 5) || (!isProbeHuman && _trainingProbeLoggedAi < 5))
+        {
+            if (isProbeHuman) _trainingProbeLoggedHuman++;
+            else _trainingProbeLoggedAi++;
+
+            string tRtg = ReadString(_bindings!.Get(ref dSlot.TrainingRatingKey));
+            string tWork = ReadString(_bindings.Get(ref dSlot.TrainingWorkloadKey));
+            string tLoad = ReadString(_bindings.Get(ref dSlot.TrainingLoadKey));
+            string tInt = ReadString(_bindings.Get(ref dSlot.TrainingIntensityKey));
+            Plugin.Log.LogInfo(
+                $"[DynamicPotential:TrainingProbe] {(isProbeHuman ? "HUMAN" : "AI")} {snap.Name} ({snap.Age}y, CA={snap.CA}, PA={snap.PA}, Prof={snap.Professionalism}, Amb={snap.Ambition}, Det={snap.Determination}) | " +
+                $"TrainingRating='{tRtg}' | Workload='{tWork}' | Load='{tLoad}' | Intensity='{tInt}'");
+        }
 
         bool paWritten = false;
         int finalPa = snap.PA;
