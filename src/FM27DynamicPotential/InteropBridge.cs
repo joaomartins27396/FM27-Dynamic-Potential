@@ -937,14 +937,26 @@ internal sealed class InteropBridge
 
     private void ProcessCompletedPreSlot(PreFilterSlot slot)
     {
-        if (slot.IsNullRecord || !slot.AnchorArrived)
+        bool isPlayer = slot.IsPlayerVal;
+        if (!slot.AnchorArrived)
+        {
+            // When reusing the same slot for the same PersonReference (e.g. consecutive Refresh clicks),
+            // IsPlayerKey may not fire a change callback; read its current bound value as fallback.
+            isPlayer = ReadBool(_bindings!.Get(ref slot.IsPlayerKey));
+            if (!isPlayer)
+            {
+                _consecutiveNullPersons++;
+                return;
+            }
+        }
+        else if (slot.IsNullRecord)
         {
             _consecutiveNullPersons++;
             return;
         }
 
         _consecutiveNullPersons = 0;
-        if (!slot.IsPlayerVal)
+        if (!isPlayer)
             return;
 
         int age = ReadInt(_bindings!.Get(ref slot.AgeKey));
