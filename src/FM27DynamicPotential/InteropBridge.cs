@@ -557,6 +557,7 @@ internal sealed class InteropBridge
         _pendingClubIndices.Clear();
         _clubFacilitiesCache.Clear();
         _pendingDivisionIndices.Clear();
+        _divisionRepCache.Clear();
         _pendingTeamIndices.Clear();
         _candidateQueue.Clear();
         _cycleReportBuffer.Clear();
@@ -775,6 +776,7 @@ internal sealed class InteropBridge
         _pendingClubIndices.Clear();
         _clubFacilitiesCache.Clear();
         _pendingDivisionIndices.Clear();
+        _divisionRepCache.Clear();
         _pendingTeamIndices.Clear();
         _candidateQueue.Clear();
         _cycleReportBuffer.Clear();
@@ -898,13 +900,17 @@ internal sealed class InteropBridge
             {
                 _candidateQueue.Clear();
                 bool saveDiscoveredIndices = _radarTargetDbIndices.Count == 0;
+                var seenDivs = new HashSet<int>();
                 var seenTeams = new HashSet<int>();
+                _pendingDivisionIndices.Clear();
                 _pendingTeamIndices.Clear();
                 foreach (var r in _stage1Records)
                 {
                     if (!TryMatchHumanClubRelation(r, out _)) continue;
                     if (saveDiscoveredIndices)
                         _radarTargetDbIndices.Add(r.DbIndex);
+                    if (_cfg.EnableLeagueReputationModifier.Value && r.DivisionIndex >= 0 && !_divisionRepCache.ContainsKey(r.DivisionIndex) && seenDivs.Add(r.DivisionIndex))
+                        _pendingDivisionIndices.Enqueue(r.DivisionIndex);
                     if (r.TeamIndex >= 0 && !_teamNameCache.ContainsKey(r.TeamIndex) && seenTeams.Add(r.TeamIndex))
                         _pendingTeamIndices.Enqueue(r.TeamIndex);
                     bool isOnActiveLoan = r.LoanApps >= 2;
@@ -919,6 +925,8 @@ internal sealed class InteropBridge
                     });
                 }
 
+                for (int i = 0; i < CompSlotCount; i++)
+                    _compSlots[i].Busy = false;
                 for (int i = 0; i < TeamSlotCount; i++)
                     _teamSlots[i].Busy = false;
                 for (int i = 0; i < DetailSlotCount; i++)
@@ -927,7 +935,12 @@ internal sealed class InteropBridge
                     _detailSlots[i].WaitingWriteFlush = false;
                 }
 
-                _phase = _pendingTeamIndices.Count > 0 ? ScanPhase.Stage2aFetchTeamNames : ScanPhase.Stage2bEvaluatePlayers;
+                if (_pendingDivisionIndices.Count > 0)
+                    _phase = ScanPhase.Stage2aFetchDivisionReputations;
+                else if (_pendingTeamIndices.Count > 0)
+                    _phase = ScanPhase.Stage2aFetchTeamNames;
+                else
+                    _phase = ScanPhase.Stage2bEvaluatePlayers;
                 return;
             }
 
@@ -1821,7 +1834,8 @@ internal sealed class InteropBridge
                     CA = radarSnap.CA,
                     PA = radarSnap.PA,
                     TeamName = teamName,
-                    Position = posStr
+                    Position = posStr,
+                    LeagueReputation = radarSnap.LeagueReputation
                 });
             }
 
@@ -1845,7 +1859,8 @@ internal sealed class InteropBridge
                     SeasonMinutes = radarSnap.SeasonMinutes,
                     DaysMissed = radarSnap.DaysMissedThisSeason,
                     TeamName = teamName,
-                    Position = posStr
+                    Position = posStr,
+                    LeagueReputation = radarSnap.LeagueReputation
                 });
             }
         }

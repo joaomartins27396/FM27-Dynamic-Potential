@@ -621,7 +621,7 @@ internal sealed class StaffReportOverlay : MonoBehaviour
 
         DrawFooterPagination(
             x, y, w, h,
-            $"PP: Player Potential • GP: Growing Potential • EG: Ease of Growth (0-20) • {filtered.Count}/{allTraining.Count}",
+            $"PP: Potential • GP: Growth • EG: Ease • LC: League Cap (0-20) • {filtered.Count}/{allTraining.Count}",
             _tabPages[3], _totalPages, mouseGui);
     }
 
@@ -786,15 +786,17 @@ internal sealed class StaffReportOverlay : MonoBehaviour
 
         string rel = FormatTeamBadge(e.Relation, e.TeamName);
         string posBadge = string.IsNullOrWhiteSpace(e.Position) ? "" : $" [{e.Position}]";
+        int lc20 = StaffReportStore.NormalizeLeagueCap20(e.LeagueReputation, e.Age);
+        string lcPart = lc20 > 0 ? $" • LC {lc20}" : "";
 
         GUI.Label(
-            new Rect(rect.x + 12f, rect.y + 6f, rect.width - 265f, 20f),
+            new Rect(rect.x + 12f, rect.y + 6f, rect.width - 315f, 20f),
             new GUIContent($"{e.PlayerName} ({e.Age}y){posBadge} — [{e.Tag}]"),
             _styleCardTitle!);
 
         GUI.Label(
-            new Rect(rect.x + rect.width - 253f, rect.y + 6f, 243f, 20f),
-            new GUIContent($"{rel} • Avg {e.AvgRating:F2} • {e.SeasonMinutes}m"),
+            new Rect(rect.x + rect.width - 303f, rect.y + 6f, 293f, 20f),
+            new GUIContent($"{rel} • Avg {e.AvgRating:F2} • {e.SeasonMinutes}m{lcPart}"),
             _styleCardMeta!);
 
         GUI.Label(
@@ -805,9 +807,11 @@ internal sealed class StaffReportOverlay : MonoBehaviour
         if (showDebug)
         {
             int gap = e.PA - e.CA;
+            int lCap = DynamicPotentialEvaluator.GetLeagueNormalPACap(e.LeagueReputation, e.Age);
+            string capInfo = lCap > 0 ? $" | LeagueCap: {lCap} (Rep {e.LeagueReputation})" : "";
             GUI.Label(
                 new Rect(rect.x + 12f, rect.y + 32f + msgH, rect.width - 24f, 18f),
-                new GUIContent($"[Debug CA: {e.CA} | PA: {e.PA} | Gap: {gap} | CycleDelta: +{e.DeltaMinutes}m]"),
+                new GUIContent($"[Debug CA: {e.CA} | PA: {e.PA} | Gap: {gap} | CycleDelta: +{e.DeltaMinutes}m{capInfo}]"),
                 _styleCardDebug!);
         }
     }
@@ -832,15 +836,17 @@ internal sealed class StaffReportOverlay : MonoBehaviour
         int pp20 = StaffReportStore.NormalizePotential20(e.PA);
         int gp20 = StaffReportStore.NormalizeGrowingPotential20(e.CA, e.PA, e.Age);
         int eg20 = StaffReportStore.ComputeEaseOfGrowth20(e.Age, e.Professionalism, e.Ambition, e.Determination, e.DaysMissed);
+        int lc20 = StaffReportStore.NormalizeLeagueCap20(e.LeagueReputation, e.Age);
+        string lcPart = lc20 > 0 ? $" • LC {lc20}" : "";
 
         GUI.Label(
-            new Rect(rect.x + 12f, rect.y + 6f, rect.width - 345f, 20f),
+            new Rect(rect.x + 12f, rect.y + 6f, rect.width - 390f, 20f),
             new GUIContent($"{e.PlayerName} ({e.Age}y){posBadge} — [{e.Tag}]"),
             _styleCardTitle!);
 
         GUI.Label(
-            new Rect(rect.x + rect.width - 333f, rect.y + 6f, 323f, 20f),
-            new GUIContent($"{rel} • PP {pp20} • GP {gp20} • EG {eg20}"),
+            new Rect(rect.x + rect.width - 378f, rect.y + 6f, 368f, 20f),
+            new GUIContent($"{rel} • PP {pp20} • GP {gp20} • EG {eg20}{lcPart}"),
             _styleCardMeta!);
 
         GUI.Label(
@@ -850,9 +856,11 @@ internal sealed class StaffReportOverlay : MonoBehaviour
 
         if (showDebug)
         {
+            int lCap = DynamicPotentialEvaluator.GetLeagueNormalPACap(e.LeagueReputation, e.Age);
+            string capInfo = lCap > 0 ? $" | LeagueCap: {lCap} (Rep {e.LeagueReputation})" : "";
             GUI.Label(
                 new Rect(rect.x + 12f, rect.y + 32f + msgH, rect.width - 24f, 18f),
-                new GUIContent($"[Debug CA: {e.CA} | PA: {e.PA} | Prof/Amb/Det: {e.Professionalism}/{e.Ambition}/{e.Determination} | NearCeiling: {e.IsNearCeiling}]"),
+                new GUIContent($"[Debug CA: {e.CA} | PA: {e.PA} | Prof/Amb/Det: {e.Professionalism}/{e.Ambition}/{e.Determination}{capInfo}]"),
                 _styleCardDebug!);
         }
     }

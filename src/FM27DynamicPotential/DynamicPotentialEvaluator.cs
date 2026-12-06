@@ -374,13 +374,19 @@ internal static class DynamicPotentialEvaluator
         return gain;
     }
 
-    private static int GetExpectedLeaguePA(int leagueRep200, int age)
+    public static int GetExpectedLeaguePA(int leagueRep200, int age)
     {
         int expected = Math.Clamp((int)Math.Round(leagueRep200 * 0.92), 85, 185);
         // Protect U18 youth prospects playing in low-reputation youth leagues
         if (age <= 18)
             expected = Math.Max(expected, 135);
         return expected;
+    }
+
+    public static int GetLeagueNormalPACap(int leagueRep200, int age)
+    {
+        if (leagueRep200 <= 0) return 0;
+        return Math.Min(200, GetExpectedLeaguePA(leagueRep200, age) + 15);
     }
 
     private static bool CheckLeagueReputationEligibility(

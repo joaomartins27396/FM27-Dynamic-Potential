@@ -53,6 +53,7 @@ internal sealed class ClubTrainingEntry
     public int DaysMissed { get; init; }
     public string TeamName { get; init; } = "";
     public string Position { get; init; } = "";
+    public int LeagueReputation { get; init; }
 }
 
 internal sealed class ClubRadarEntry
@@ -73,6 +74,7 @@ internal sealed class ClubRadarEntry
     public int PA { get; init; }
     public string TeamName { get; init; } = "";
     public string Position { get; init; } = "";
+    public int LeagueReputation { get; init; }
 }
 
 internal sealed class StaffReportEntry
@@ -97,6 +99,7 @@ internal sealed class StaffReportEntry
     public bool IsRead { get; set; }
     public string TeamName { get; init; } = "";
     public string Position { get; init; } = "";
+    public int LeagueReputation { get; init; }
 }
 
 internal sealed class StaffReportStore
@@ -198,6 +201,12 @@ internal sealed class StaffReportStore
 
     public static int NormalizePotential20(int pa) =>
         Math.Clamp((int)Math.Round(pa / 10.0), 1, 20);
+
+    public static int NormalizeLeagueCap20(int leagueRep200, int age)
+    {
+        int cap = DynamicPotentialEvaluator.GetLeagueNormalPACap(leagueRep200, age);
+        return cap > 0 ? Math.Clamp((int)Math.Round(cap / 10.0), 1, 20) : 0;
+    }
 
     public static int NormalizeGrowingPotential20(int ca, int pa, int age)
     {
@@ -642,7 +651,8 @@ internal sealed class StaffReportStore
                     CA = ca,
                     PA = pa,
                     TeamName = cols.Length > 13 ? UnescapeField(cols[13]) : "",
-                    Position = cols.Length > 14 ? UnescapeField(cols[14]) : ""
+                    Position = cols.Length > 14 ? UnescapeField(cols[14]) : "",
+                    LeagueReputation = cols.Length > 15 && int.TryParse(cols[15], NumberStyles.Integer, CultureInfo.InvariantCulture, out int lRep) ? lRep : 0
                 });
             }
         }
@@ -662,7 +672,7 @@ internal sealed class StaffReportStore
             sb.Append("#DAYS\t").AppendLine(LastRadarRefreshTotalDays.ToString(CultureInfo.InvariantCulture));
             if (_humanClubDbIndices.Count > 0)
                 sb.Append("#INDICES\t").AppendLine(string.Join(",", _humanClubDbIndices));
-            sb.AppendLine("# UniqueId\tPlayerName\tAge\tRelation\tStatus\tTag\tSummary\tAvgRating\tSeasonMinutes\tDeltaMinutes\tDaysMissed\tCA\tPA\tTeamName\tPosition");
+            sb.AppendLine("# UniqueId\tPlayerName\tAge\tRelation\tStatus\tTag\tSummary\tAvgRating\tSeasonMinutes\tDeltaMinutes\tDaysMissed\tCA\tPA\tTeamName\tPosition\tLeagueRep");
 
             foreach (var e in _radarEntries)
             {
@@ -680,7 +690,8 @@ internal sealed class StaffReportStore
                   .Append(e.CA.ToString(CultureInfo.InvariantCulture)).Append('\t')
                   .Append(e.PA.ToString(CultureInfo.InvariantCulture)).Append('\t')
                   .Append(EscapeField(e.TeamName)).Append('\t')
-                  .Append(EscapeField(e.Position))
+                  .Append(EscapeField(e.Position)).Append('\t')
+                  .Append(e.LeagueReputation.ToString(CultureInfo.InvariantCulture))
                   .AppendLine();
             }
 
@@ -744,7 +755,8 @@ internal sealed class StaffReportStore
                     SeasonMinutes = mins,
                     DaysMissed = daysMissed,
                     TeamName = cols.Length > 15 ? UnescapeField(cols[15]) : "",
-                    Position = cols.Length > 16 ? UnescapeField(cols[16]) : ""
+                    Position = cols.Length > 16 ? UnescapeField(cols[16]) : "",
+                    LeagueReputation = cols.Length > 17 && int.TryParse(cols[17], NumberStyles.Integer, CultureInfo.InvariantCulture, out int tRep) ? tRep : 0
                 });
             }
         }
@@ -760,7 +772,7 @@ internal sealed class StaffReportStore
         {
             Directory.CreateDirectory(_stateDir);
             var sb = new StringBuilder();
-            sb.AppendLine("# UniqueId\tPlayerName\tAge\tRelation\tStatus\tTag\tSummary\tCA\tPA\tNearCeiling\tProf\tAmb\tDet\tSeasonMinutes\tDaysMissed\tTeamName\tPosition");
+            sb.AppendLine("# UniqueId\tPlayerName\tAge\tRelation\tStatus\tTag\tSummary\tCA\tPA\tNearCeiling\tProf\tAmb\tDet\tSeasonMinutes\tDaysMissed\tTeamName\tPosition\tLeagueRep");
 
             foreach (var e in _trainingEntries)
             {
@@ -780,7 +792,8 @@ internal sealed class StaffReportStore
                   .Append(e.SeasonMinutes.ToString(CultureInfo.InvariantCulture)).Append('\t')
                   .Append(e.DaysMissed.ToString(CultureInfo.InvariantCulture)).Append('\t')
                   .Append(EscapeField(e.TeamName)).Append('\t')
-                  .Append(EscapeField(e.Position))
+                  .Append(EscapeField(e.Position)).Append('\t')
+                  .Append(e.LeagueReputation.ToString(CultureInfo.InvariantCulture))
                   .AppendLine();
             }
 
