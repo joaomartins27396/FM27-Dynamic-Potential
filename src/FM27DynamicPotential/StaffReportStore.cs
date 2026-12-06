@@ -199,28 +199,33 @@ internal sealed class StaffReportStore
     public static int NormalizePotential20(int pa) =>
         Math.Clamp((int)Math.Round(pa / 10.0), 1, 20);
 
-    public static int NormalizeUpside20(int ca, int pa, int age)
+    public static int NormalizeGrowingPotential20(int ca, int pa, int age)
     {
         int gap = Math.Max(0, pa - ca);
         float ageMult = age <= 18 ? 1.15f : (age <= 20 ? 1.05f : (age <= 22 ? 0.95f : (age <= 24 ? 0.80f : 0.65f)));
         return Math.Clamp((int)Math.Round((gap / 2.5f) * ageMult), 1, 20);
     }
 
-    public static int ComputeDrive20(int prof, int amb, int det)
+    public static int ComputeEaseOfGrowth20(int age, int prof, int amb, int det, int daysMissed)
     {
         int sum = 0, count = 0;
         if (prof is >= 1 and <= 20) { sum += prof; count++; }
         if (amb is >= 1 and <= 20) { sum += amb; count++; }
         if (det is >= 1 and <= 20) { sum += det; count++; }
-        return count > 0 ? Math.Clamp((int)Math.Round((double)sum / count), 1, 20) : 0;
+        double baseDrive = count > 0 ? (double)sum / count : 10.0;
+
+        double ageAdj = age <= 18 ? 2.5 : (age <= 20 ? 1.5 : (age <= 22 ? 0.0 : (age <= 23 ? -1.5 : -2.5)));
+        double injuryAdj = daysMissed >= 60 ? -2.5 : (daysMissed >= 30 ? -1.0 : 0.0);
+
+        return Math.Clamp((int)Math.Round(baseDrive + ageAdj + injuryAdj), 1, 20);
     }
 
     private static int ComputeProspectSortScore(ClubTrainingEntry e)
     {
-        int pot = NormalizePotential20(e.PA);
-        int upside = NormalizeUpside20(e.CA, e.PA, e.Age);
-        int drive = ComputeDrive20(e.Professionalism, e.Ambition, e.Determination);
-        return (pot * 3) + (upside * 2) + (drive > 0 ? drive : 10);
+        int pp = NormalizePotential20(e.PA);
+        int gp = NormalizeGrowingPotential20(e.CA, e.PA, e.Age);
+        int eg = ComputeEaseOfGrowth20(e.Age, e.Professionalism, e.Ambition, e.Determination, e.DaysMissed);
+        return (pp * 3) + (gp * 2) + eg;
     }
 
     public List<int> GetHumanClubDbIndicesSnapshot()

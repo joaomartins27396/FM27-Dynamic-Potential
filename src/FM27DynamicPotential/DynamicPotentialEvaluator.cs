@@ -618,8 +618,9 @@ internal static class DynamicPotentialEvaluator
         if (gap < 5)
             return false;
 
-        int pot20 = StaffReportStore.NormalizePotential20(p.PA);
-        int upside20 = StaffReportStore.NormalizeUpside20(p.CA, p.PA, p.Age);
+        int pp20 = StaffReportStore.NormalizePotential20(p.PA);
+        int gp20 = StaffReportStore.NormalizeGrowingPotential20(p.CA, p.PA, p.Age);
+        int eg20 = StaffReportStore.ComputeEaseOfGrowth20(p.Age, p.Professionalism, p.Ambition, p.Determination, p.DaysMissedThisSeason);
 
         int lastSeasonMins = history?.LastSeasonMinutes ?? 0;
         int deltaMinutes = Math.Max(0, p.SeasonMinutes - lastSeasonMins);
@@ -635,15 +636,15 @@ internal static class DynamicPotentialEvaluator
         }
 
         if (!isNearCeiling &&
-            pot20 >= 14 &&
-            upside20 >= 10 &&
+            pp20 >= 14 &&
+            gp20 >= 10 &&
             (p.Professionalism == 0 || p.Professionalism >= 12))
         {
             status = TrainingAdviceStatus.PushIntensity;
             tag = "Top Prospect";
             summary = p.SeasonMinutes < 300
-                ? $"High-upside prospect (Pot {pot20}/20, Upside {upside20}/20) — prioritize competitive minutes (B-Team/Loan) and focused training."
-                : $"High-upside prospect (Pot {pot20}/20, Upside {upside20}/20) gaining match exposure ({p.SeasonMinutes}m) — keep regular football and high training focus.";
+                ? $"High-upside prospect (PP {pp20}/20, GP {gp20}/20, EG {eg20}/20) — prioritize competitive minutes (B-Team/Loan) and focused training."
+                : $"High-upside prospect (PP {pp20}/20, GP {gp20}/20, EG {eg20}/20) gaining match exposure ({p.SeasonMinutes}m) — keep regular football and high training focus.";
             return true;
         }
 
@@ -651,7 +652,7 @@ internal static class DynamicPotentialEvaluator
         {
             status = TrainingAdviceStatus.LoanOrBTeam;
             tag = "Loan / B-Team";
-            summary = $"Solid development room (Pot {pot20}/20, Upside {upside20}/20) but low minutes ({p.SeasonMinutes}m) — rotate in B-Team/U23 or arrange a loan.";
+            summary = $"Solid development room (PP {pp20}/20, GP {gp20}/20, EG {eg20}/20) but low minutes ({p.SeasonMinutes}m) — rotate in B-Team/U23 or arrange a loan.";
             return true;
         }
 
@@ -659,13 +660,13 @@ internal static class DynamicPotentialEvaluator
         {
             status = TrainingAdviceStatus.LowDrive;
             tag = "Needs Mentoring";
-            summary = $"Good ceiling (Pot {pot20}/20) held back by lower drive — pair with a Model Professional mentor.";
+            summary = $"Good ceiling (PP {pp20}/20) held back by lower ease of growth (EG {eg20}/20) — pair with a Model Professional mentor.";
             return true;
         }
 
         status = TrainingAdviceStatus.OnSchedule;
         tag = "Developing";
-        summary = $"Developing steadily (Pot {pot20}/20, Upside {upside20}/20) with regular progression toward his ceiling.";
+        summary = $"Developing steadily (PP {pp20}/20, GP {gp20}/20, EG {eg20}/20) toward his projected ceiling.";
         return true;
     }
 }

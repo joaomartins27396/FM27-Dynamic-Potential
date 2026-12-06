@@ -619,10 +619,9 @@ internal sealed class StaffReportOverlay : MonoBehaviour
             }
         }
 
-        string dateLabel = string.IsNullOrWhiteSpace(store.RadarUpdatedDate) ? "Pending cycle" : store.RadarUpdatedDate;
         DrawFooterPagination(
             x, y, w, h,
-            $"Prospects (0–20 scale) as of {dateLabel} • Showing {filtered.Count}/{allTraining.Count} • Toggle: {GetToggleKeyLabel()}",
+            $"PP: Player Potential • GP: Growing Potential • EG: Ease of Growth (0-20) • {filtered.Count}/{allTraining.Count}",
             _tabPages[3], _totalPages, mouseGui);
     }
 
@@ -830,19 +829,18 @@ internal sealed class StaffReportOverlay : MonoBehaviour
 
         string rel = FormatTeamBadge(e.Relation, e.TeamName);
         string posBadge = string.IsNullOrWhiteSpace(e.Position) ? "" : $" [{e.Position}]";
-        int pot20 = StaffReportStore.NormalizePotential20(e.PA);
-        int upside20 = StaffReportStore.NormalizeUpside20(e.CA, e.PA, e.Age);
-        int drive20 = StaffReportStore.ComputeDrive20(e.Professionalism, e.Ambition, e.Determination);
-        string drivePart = drive20 > 0 ? $" • Drive {drive20}/20" : "";
+        int pp20 = StaffReportStore.NormalizePotential20(e.PA);
+        int gp20 = StaffReportStore.NormalizeGrowingPotential20(e.CA, e.PA, e.Age);
+        int eg20 = StaffReportStore.ComputeEaseOfGrowth20(e.Age, e.Professionalism, e.Ambition, e.Determination, e.DaysMissed);
 
         GUI.Label(
-            new Rect(rect.x + 12f, rect.y + 6f, rect.width - 335f, 20f),
+            new Rect(rect.x + 12f, rect.y + 6f, rect.width - 345f, 20f),
             new GUIContent($"{e.PlayerName} ({e.Age}y){posBadge} — [{e.Tag}]"),
             _styleCardTitle!);
 
         GUI.Label(
-            new Rect(rect.x + rect.width - 323f, rect.y + 6f, 313f, 20f),
-            new GUIContent($"{rel} • Pot {pot20}/20 • Upside {upside20}/20{drivePart}"),
+            new Rect(rect.x + rect.width - 333f, rect.y + 6f, 323f, 20f),
+            new GUIContent($"{rel} • PP {pp20} • GP {gp20} • EG {eg20}"),
             _styleCardMeta!);
 
         GUI.Label(
