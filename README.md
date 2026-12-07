@@ -4,7 +4,7 @@ A **BepInEx 6 (Unity IL2CPP)** plugin for **Football Manager 27** that adds a ba
 
 ---
 
-## Highlights (`v0.2.4`)
+## Highlights (`v0.2.5`)
 
 - **Dynamic PA Growth:** Players aged 16–29 can push past their original potential ceiling through consistent match ratings, heavy workloads (`Ironman`), or breakout/prodigy seasons (including loans), weighted by real personality attributes (`Professionalism`, `Ambition`, `Determination`).
 - **League Reputation Scaling:** Compares each player's PA against their division's live reputation—rewarding strong performances in top leagues, supporting lower-league *late bloomers*, and requiring extraordinary dominance (`>= 8.00`) for overqualified players to exceed their PA in weaker divisions.

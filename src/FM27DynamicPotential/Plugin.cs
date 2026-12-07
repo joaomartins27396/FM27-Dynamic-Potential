@@ -17,7 +17,7 @@ public class Plugin : BasePlugin
 {
     public const string PluginGuid = "com.fm27.dynamicpotential";
     public const string PluginName = "FM27 Dynamic Potential";
-    public const string PluginVersion = "0.2.4";
+    public const string PluginVersion = "0.2.5";
 
     internal static new ManualLogSource Log = null!;
     internal static Plugin Instance = null!;

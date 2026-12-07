@@ -1,4 +1,4 @@
-# Gameplay Mechanics & In-Game Hub (`v0.2.4`)
+# Gameplay Mechanics & In-Game Hub (`v0.2.5`)
 
 ## 1. Performance-Based PA Growth (Ages 16–29)
 
@@ -17,18 +17,19 @@ Players in active leagues (or on active loans) can increase their `Potential Abi
 
 ---
 
-## 2. League Reputation & Lower-League *Late Bloomers* (`v0.2.4`)
+## 2. League Reputation & Lower-League *Late Bloomers* (`v0.2.5`)
 
-Each division's live `CompReference.Reputation` (normalized to `1–200`) is mapped to an expected competitive ceiling (`ExpectedPA = Clamp(round(Rep * 0.92), 85, 185)`):
+Each division's live `CompReference.Reputation` (normalized to `1–200`) is mapped to an expected competitive ceiling (`ExpectedPA = Clamp(round(Rep * 0.92), 40, 185)`):
 
 | Scenario (`diff = ExpectedPA - PlayerPA`) | Effect |
 | --- | --- |
 | **Punching above weight (`diff >= +10`)** | Challenge bonus (`1.05x`–`1.18x`) for performing in a stronger league. |
-| **Appropriate level (`-15 <= diff < +10`)** | Neutral (`1.00x`). Naturally allows lower-league *late bloomers* starting at `PA 105–130` to climb normally. |
-| **Moderately above league (`over = 16..25`)** | Stricter rating floor (`~7.60–7.80`) and dampened multiplier (`0.75x`). |
-| **Far above league (`over > 25`)** | Routine `7.x` ratings only grow CA—exceeding PA requires **extraordinary, sustained dominance (`AvgRating >= 8.00`, `SeasonMinutes >= 900`, `DeltaMinutes >= 240`, capped at `+2 PA/cycle`)**. |
+| **Appropriate level (`-15 <= diff < +10`)** | Neutral (`1.00x`). Naturally allows lower-league *late bloomers* to climb until they outgrow their tier. |
+| **Above a top-tier league (`Rep >= 140`, `over > 15`)** | Gentle dampener (`0.78x`–`0.88x`) + existing elite soft caps (`7.38` / `7.45`), so Champions League contenders outside the Top 5 (e.g. Liga Portugal) can still progress naturally. |
+| **Moderately above a lower-tier league (`Rep < 140`, `over = 16..25`)** | Stricter rating floor (`~7.60–7.80`) and dampened multiplier (`0.75x`). |
+| **Far above a lower-tier league (`Rep < 140`, `over > 25`)** | Routine `7.x` ratings only grow CA—exceeding PA requires **extraordinary, sustained dominance (`AvgRating >= 8.00`, `SeasonMinutes >= 900`, `DeltaMinutes >= 240`, capped at `+2 PA/cycle`)**. |
 
-- **Youth Protection:** Players aged `<= 18` receive a minimum `ExpectedPA` floor of `135` so prospects in low-reputation U19 leagues are never unfairly penalized.
+- **Youth Protection:** U18 prospects receive a youth floor scaled by their club's `YouthFacilityRating` (`45–135`), protecting elite academies without inflating amateur/district U18s.
 
 ---
 

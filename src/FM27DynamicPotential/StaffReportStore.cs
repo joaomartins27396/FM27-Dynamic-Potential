@@ -202,9 +202,9 @@ internal sealed class StaffReportStore
     public static int NormalizePotential20(int pa) =>
         Math.Clamp((int)Math.Round(pa / 10.0), 1, 20);
 
-    public static int NormalizeLeagueCap20(int leagueRep200, int age)
+    public static int NormalizeLeagueCap20(int leagueRep200, int age, int youthFacilityRating = 0)
     {
-        int cap = DynamicPotentialEvaluator.GetLeagueNormalPACap(leagueRep200, age);
+        int cap = DynamicPotentialEvaluator.GetLeagueNormalPACap(leagueRep200, age, youthFacilityRating);
         return cap > 0 ? Math.Clamp((int)Math.Round(cap / 10.0), 1, 20) : 0;
     }
 
