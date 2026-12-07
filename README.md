@@ -4,13 +4,13 @@ A **BepInEx 6 (Unity IL2CPP)** plugin for **Football Manager 27** that adds a ba
 
 ---
 
-## Highlights (`v2.4.0`)
+## Highlights (`v0.2.4`)
 
 - **Dynamic PA Growth:** Players aged 16–29 can push past their original potential ceiling through consistent match ratings, heavy workloads (`Ironman`), or breakout/prodigy seasons (including loans), weighted by real personality attributes (`Professionalism`, `Ambition`, `Determination`).
 - **League Reputation Scaling:** Compares each player's PA against their division's live reputation—rewarding strong performances in top leagues, supporting lower-league *late bloomers*, and requiring extraordinary dominance (`>= 8.00`) for overqualified players to exceed their PA in weaker divisions.
 - **Fair Probabilistic Decay:** Protects U19 youth (`<= 19`), goalkeepers, unloaded leagues, and good rotation subs, while applying mild semi-annual decay for extreme inactivity, disastrous form (`<= 6.00`), or severe injuries—never dropping PA below CA by default.
 - **Club Facilities Correlation:** Elite training and youth facilities boost PA growth and shield against decay.
-- **In-Game `F9` Player Development Hub:** Draggable overlay for your managed club featuring 4 tabs (**`Reports`**, **`Growth`**, **`At Risk`**, and **`Prospects`** with FM-style `0–20` **`PP / GP / EG`** scores), dynamic sub-team filters (`First Team`, `B`, `Sub-23`, `Sub-19`, `Loans`), weekly `< 0.2s` auto-refresh, and **click-to-profile** navigation.
+- **In-Game `F9` Player Development Hub:** Draggable overlay for your managed club featuring 4 tabs (**`Reports`**, **`Growth`**, **`At Risk`**, and **`Prospects`** with FM-style `0–20` **`PP / GP / EG / LC`** scores), dynamic sub-team filters (`First Team`, `B`, `Sub-23`, `Sub-19`, `Loans`), weekly `< 0.2s` auto-refresh, and **click-to-profile** navigation.
 
 ---
 

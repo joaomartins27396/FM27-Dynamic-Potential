@@ -1,4 +1,4 @@
-# Architecture & Pipeline (`v2.4.0`)
+# Architecture & Pipeline (`v0.2.4`)
 
 ## End-to-End Pipeline
 

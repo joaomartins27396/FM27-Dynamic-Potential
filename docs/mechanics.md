@@ -1,4 +1,4 @@
-# Gameplay Mechanics & In-Game Hub (`v2.4.0`)
+# Gameplay Mechanics & In-Game Hub (`v0.2.4`)
 
 ## 1. Performance-Based PA Growth (Ages 16–29)
 
@@ -17,7 +17,7 @@ Players in active leagues (or on active loans) can increase their `Potential Abi
 
 ---
 
-## 2. League Reputation & Lower-League *Late Bloomers* (`v2.4.0`)
+## 2. League Reputation & Lower-League *Late Bloomers* (`v0.2.4`)
 
 Each division's live `CompReference.Reputation` (normalized to `1–200`) is mapped to an expected competitive ceiling (`ExpectedPA = Clamp(round(Rep * 0.92), 85, 185)`):
 
@@ -60,6 +60,7 @@ Press **`F9`** (configurable) to open the draggable overlay scoped strictly to y
   - **`PP`** (*Player Potential*): Normalized ceiling (`PA / 10`).
   - **`GP`** (*Growing Potential*): Remaining `CA -> PA` headroom weighted by age plasticity.
   - **`EG`** (*Ease of Growth*): Combined `Prof / Amb / Det`, age plasticity, and injury availability.
+  - **`LC`** (*League Cap*): Normal PA ceiling of the player's current division (`ExpectedPA + 15`, normalized `1–20`).
 - **Dynamic Sub-Team Filters:** Automatically detects your club's squads (`All`, First Team, `B`, `Sub-23`, `Sub-19`, `Loans`) with counts.
 - **Click-to-Profile:** Click any player card in any tab to close the overlay and jump directly to that player's FM27 profile.
 - **Weekly Auto-Refresh:** Automatically updates every **7 in-game days** (or manually via **Refresh**) in `< 0.2s`.
