@@ -122,10 +122,16 @@ internal static class InteropHooks
         Plugin.TryDumpDiscovery();
     }
 
-    [HarmonyPatch(typeof(GameInteropSubsystem), nameof(GameInteropSubsystem.Tick))]
-    [HarmonyPrefix]
+    private static int _lastTickFrame = -1;
+
+    [HarmonyPatch(typeof(GameInteropSubsystem), nameof(GameInteropSubsystem.ProcessReplies))]
+    [HarmonyPostfix]
     private static void OnInteropTick()
     {
+        int frame = UnityEngine.Time.frameCount;
+        if (frame == _lastTickFrame)
+            return;
+        _lastTickFrame = frame;
         Plugin.Bridge.OnSubsystemTick();
     }
 

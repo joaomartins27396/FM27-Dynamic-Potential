@@ -303,7 +303,7 @@ internal sealed class StaffReportOverlay : MonoBehaviour
                 }
                 if (_radarRefreshRect.Contains(mouseGui))
                 {
-                    Plugin.Bridge.RequestRadarRefresh();
+                    Plugin.Bridge.RequestRadarRefresh(forceFullDiscovery: true);
                     return;
                 }
             }
@@ -681,8 +681,9 @@ internal sealed class StaffReportOverlay : MonoBehaviour
         }
         if (!selectedExists) _selectedTeamKey = "__ALL__";
 
+        bool scanning = Plugin.Bridge.IsScanInProgress;
         _radarRefreshRect = new Rect(x + w - 98f, ty, 82f, 26f);
-        DrawButtonBox(_radarRefreshRect, "Refresh", false, mouseGui);
+        DrawButtonBox(_radarRefreshRect, scanning ? "Scanning..." : "Refresh", scanning, mouseGui);
 
         float cx = x + 16f;
         float maxRight = _radarRefreshRect.x - 8f;

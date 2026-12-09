@@ -415,7 +415,7 @@ internal sealed class InteropBridge
                 slot.TimeMissedKey = BindChildProperty(ref slot.PersonKey, "TimeMissedThisSeason", owner);
 
                 int captured = i;
-                _keyListeners[slot.IsPlayerKey.m_key] = tv => OnPreSlotIsPlayer(captured, tv);
+                _keyListeners[slot.UniqueIdKey.m_key] = tv => OnPreSlotUniqueId(captured, tv);
                 _preSlots[i] = slot;
             }
 
@@ -820,21 +820,12 @@ internal sealed class InteropBridge
     // PASSO 1: FASE 1 LEVE (256 SLOTS, ANCORA EM IsPlayer + 1 SETTLE TICK)
     // =========================================================================
 
-    private void OnPreSlotIsPlayer(int slotIdx, TypedValue? tv)
+    private void OnPreSlotUniqueId(int slotIdx, TypedValue? tv)
     {
         var slot = _preSlots[slotIdx];
         if (!slot.Busy) return;
         slot.AnchorArrived = true;
-        if (tv == null || tv.IsNull)
-        {
-            slot.IsNullRecord = true;
-            slot.IsPlayerVal = false;
-        }
-        else
-        {
-            slot.IsNullRecord = false;
-            slot.IsPlayerVal = ReadBool(tv);
-        }
+        slot.IsNullRecord = tv == null || tv.IsNull;
     }
 
     private void TickStage1PreFilter()
@@ -853,14 +844,14 @@ internal sealed class InteropBridge
                 bool ready;
                 if (slot.AnchorArrived)
                 {
-                    if (slot.IsNullRecord || !slot.IsPlayerVal)
+                    if (slot.IsNullRecord)
                     {
                         ready = true;
                     }
                     else
                     {
                         slot.SettleTicks++;
-                        ready = slot.SettleTicks >= 1;
+                        ready = slot.SettleTicks >= 2;
                     }
                 }
                 else
@@ -900,6 +891,8 @@ internal sealed class InteropBridge
             {
                 _candidateQueue.Clear();
                 bool saveDiscoveredIndices = _radarTargetDbIndices.Count == 0;
+                if (saveDiscoveredIndices)
+                    _lastHumanClubCandidates.Clear();
                 var seenDivs = new HashSet<int>();
                 var seenTeams = new HashSet<int>();
                 _pendingDivisionIndices.Clear();
@@ -915,15 +908,21 @@ internal sealed class InteropBridge
                         _pendingTeamIndices.Enqueue(r.TeamIndex);
                     bool isOnActiveLoan = r.LoanApps >= 2;
                     float effRtg = ComputeEffectiveRating(r.ClubApps, r.ClubRating, r.LoanApps, r.LoanRating);
-                    _candidateQueue.Enqueue(new Stage1Candidate
+                    var cand = new Stage1Candidate
                     {
                         Record = r,
                         IsActiveLeague = true,
                         IsOnActiveLoan = isOnActiveLoan,
                         EffectiveRating = effRtg,
                         IsHumanClubRadarOnly = true
-                    });
+                    };
+                    if (saveDiscoveredIndices)
+                        _lastHumanClubCandidates.Add(cand);
+                    _candidateQueue.Enqueue(cand);
                 }
+
+                if (saveDiscoveredIndices && !_hasPlayerCache && _cachedPlayerDbIndices.Count > 0)
+                    _hasPlayerCache = true;
 
                 for (int i = 0; i < CompSlotCount; i++)
                     _compSlots[i].Busy = false;
@@ -988,19 +987,15 @@ internal sealed class InteropBridge
 
     private void ProcessCompletedPreSlot(PreFilterSlot slot)
     {
-        bool isPlayer = slot.IsPlayerVal;
-        if (!slot.AnchorArrived)
+        if (slot.IsNullRecord)
         {
-            // When reusing the same slot for the same PersonReference (e.g. consecutive Refresh clicks),
-            // IsPlayerKey may not fire a change callback; read its current bound value as fallback.
-            isPlayer = ReadBool(_bindings!.Get(ref slot.IsPlayerKey));
-            if (!isPlayer)
-            {
-                _consecutiveNullPersons++;
-                return;
-            }
+            _consecutiveNullPersons++;
+            return;
         }
-        else if (slot.IsNullRecord)
+
+        int uid = ReadInt(_bindings!.Get(ref slot.UniqueIdKey));
+        bool isPlayer = ReadBool(_bindings.Get(ref slot.IsPlayerKey));
+        if (!slot.AnchorArrived && uid == 0 && !isPlayer)
         {
             _consecutiveNullPersons++;
             return;
@@ -1010,12 +1005,13 @@ internal sealed class InteropBridge
         if (!isPlayer)
             return;
 
-        int age = ReadInt(_bindings!.Get(ref slot.AgeKey));
+        int age = ReadInt(_bindings.Get(ref slot.AgeKey));
         if (slot.DbIndex > _highWaterDbIndex)
             _highWaterDbIndex = slot.DbIndex;
 
         // Mantém em cache apenas quem está até aos 30 anos (inclui futuros 16-29 e margem para GR)
-        if (!_isRadarOnlyRefresh)
+        bool isFullScan = !_isRadarOnlyRefresh || _radarTargetDbIndices.Count == 0;
+        if (isFullScan)
         {
             if (!_hasPlayerCache && age <= 30)
                 _cachedPlayerDbIndices.Add(slot.DbIndex);
@@ -1026,7 +1022,6 @@ internal sealed class InteropBridge
         if (age < 16 || age > 29)
             return;
 
-        int uid = ReadInt(_bindings.Get(ref slot.UniqueIdKey));
         if (uid != 0) _uidToDbIndex[uid] = slot.DbIndex;
         var clubTv = _bindings.Get(ref slot.ClubKey);
         var loanClubTv = _bindings.Get(ref slot.LoanClubKey);
@@ -1564,7 +1559,7 @@ internal sealed class InteropBridge
                     Plugin.ReportStore.SetRadarSnapshot(_currentDateStr, _currentTotalDays, _cycleRadarBuffer, _radarTargetDbIndices);
                     Plugin.ReportStore.SetTrainingSnapshot(_cycleTrainingBuffer);
                 }
-                Plugin.Log.LogInfo($"[DynamicPotential] Club Radar refreshed in {_cycleStopwatch.Elapsed.TotalSeconds:F2}s ({_currentDateStr}, {_cycleRadarBuffer.Count} flagged players, {_cycleTrainingBuffer.Count} training profiles).");
+                Plugin.Log.LogInfo($"[DynamicPotential] Club Radar refreshed in {_cycleStopwatch.Elapsed.TotalSeconds:F2}s ({_currentDateStr}, {_radarTargetDbIndices.Count} club players, {_cycleRadarBuffer.Count} flagged, {_cycleTrainingBuffer.Count} prospects).");
                 return;
             }
 
@@ -1585,37 +1580,43 @@ internal sealed class InteropBridge
                 }
             }
 
-            Plugin.Log.LogInfo($"[DynamicPotential] <<< Cycle #{_state.EvaluationCycleCount} completed in {_cycleStopwatch.Elapsed.TotalSeconds:F2}s ({_currentDateStr}): evaluated={_evaluatedPlayers}, grown={_grownPlayers}, decayed={_decayedPlayers}, clubReports={_cycleReportBuffer.Count}, clubRadar={_cycleRadarBuffer.Count}.");
+            Plugin.Log.LogInfo($"[DynamicPotential] <<< Cycle #{_state.EvaluationCycleCount} completed in {_cycleStopwatch.Elapsed.TotalSeconds:F2}s ({_currentDateStr}): evaluated={_evaluatedPlayers}, grown={_grownPlayers}, decayed={_decayedPlayers}, clubPlayers={_lastHumanClubCandidates.Count}, clubReports={_cycleReportBuffer.Count}, clubRadar={_cycleRadarBuffer.Count}.");
         }
     }
 
-    public bool RequestRadarRefresh()
+    public bool IsScanInProgress => _phase != ScanPhase.Idle;
+
+    public bool RequestRadarRefresh(bool forceFullDiscovery = false)
     {
         if (_phase != ScanPhase.Idle || !_slotsInitialized)
             return false;
 
+        RefreshHumanClubInfo();
         _radarTargetDbIndices.Clear();
-        if (_lastHumanClubCandidates.Count > 0)
+        if (!forceFullDiscovery)
         {
-            for (int i = 0; i < _lastHumanClubCandidates.Count; i++)
-                _radarTargetDbIndices.Add(_lastHumanClubCandidates[i].Record.DbIndex);
-        }
-        else
-        {
-            var persisted = Plugin.ReportStore.GetHumanClubDbIndicesSnapshot();
-            if (persisted.Count > 0)
-                _radarTargetDbIndices.AddRange(persisted);
+            if (_lastHumanClubCandidates.Count > 0)
+            {
+                for (int i = 0; i < _lastHumanClubCandidates.Count; i++)
+                    _radarTargetDbIndices.Add(_lastHumanClubCandidates[i].Record.DbIndex);
+            }
+            else
+            {
+                var persisted = Plugin.ReportStore.GetHumanClubDbIndicesSnapshot();
+                if (persisted.Count > 0)
+                    _radarTargetDbIndices.AddRange(persisted);
+            }
         }
 
         if (_radarTargetDbIndices.Count == 0)
         {
-            // Fallback when upgrading from an older .radar.tsv (no #INDICES yet) or before Cycle #1:
-            // scan cached players (if any) or full DB in radar-only mode to discover human club players.
+            // Full club discovery in read-only radar mode (uses player cache + new indices if available, or full DB scan).
             _cacheCursor = 0;
-            _nextScanDbIndex = 0;
+            _nextScanDbIndex = _hasPlayerCache ? _highWaterDbIndex + 1 : 0;
             _consecutiveNullPersons = 0;
             _scannedPersons = 0;
-            _highWaterDbIndex = 0;
+            if (!_hasPlayerCache)
+                _highWaterDbIndex = 0;
         }
 
         _cycleStopwatch.Restart();
