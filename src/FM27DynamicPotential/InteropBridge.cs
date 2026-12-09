@@ -1774,7 +1774,8 @@ internal sealed class InteropBridge
                 if (decision.Delta > 0) _grownPlayers++;
                 else _decayedPlayers++;
 
-                if (_cfg.EnableStaffReports.Value && TryMatchHumanClubRelation(r, out var relation))
+                bool isHumanClub = TryMatchHumanClubRelation(r, out var relation);
+                if (_cfg.EnableStaffReports.Value && isHumanClub)
                 {
                     float effectiveFac = snap.Age <= 19 && snap.YouthFacilityRating > 0
                         ? (snap.TrainingFacilityRating + snap.YouthFacilityRating) * 0.5f
@@ -1800,7 +1801,7 @@ internal sealed class InteropBridge
                         posStr));
                 }
 
-                RecordAuditChange(in snap, in decision);
+                RecordAuditChange(in snap, in decision, isHumanClub);
             }
         }
         else
@@ -1897,13 +1898,15 @@ internal sealed class InteropBridge
         return false;
     }
 
-    private void RecordAuditChange(in PlayerSnapshot p, in EvaluationDecision d)
+    private void RecordAuditChange(in PlayerSnapshot p, in EvaluationDecision d, bool isHumanClub)
     {
-        if (_cfg.EnableDebugLog.Value && _consolePlayerLogsThisCycle < _cfg.MaxConsolePlayerLogsPerCycle.Value)
+        if (_cfg.EnableDebugLog.Value && (isHumanClub || _consolePlayerLogsThisCycle < _cfg.MaxConsolePlayerLogsPerCycle.Value))
         {
-            _consolePlayerLogsThisCycle++;
+            if (!isHumanClub)
+                _consolePlayerLogsThisCycle++;
             string sign = d.Delta > 0 ? $"+{d.Delta}" : d.Delta.ToString(CultureInfo.InvariantCulture);
-            Plugin.Log.LogInfo($"[DynamicPotential:PA] {p.Name} ({p.Age}y, UID={p.UniqueId}) | CA={p.CA} | PA {d.OldPA} -> {d.NewPA} ({sign}) | {d.Reason}");
+            string tag = isHumanClub ? "[DynamicPotential:PA:Club]" : "[DynamicPotential:PA]";
+            Plugin.Log.LogInfo($"{tag} {p.Name} ({p.Age}y, UID={p.UniqueId}) | CA={p.CA} | PA {d.OldPA} -> {d.NewPA} ({sign}) | {d.Reason}");
         }
 
         if (!_cfg.WriteAuditCsv.Value)
