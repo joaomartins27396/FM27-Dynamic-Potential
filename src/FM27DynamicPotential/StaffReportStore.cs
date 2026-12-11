@@ -54,6 +54,7 @@ internal sealed class ClubTrainingEntry
     public string TeamName { get; init; } = "";
     public string Position { get; init; } = "";
     public int LeagueReputation { get; init; }
+    public float GrowthRemainder { get; init; }
 }
 
 internal sealed class ClubRadarEntry
@@ -75,6 +76,7 @@ internal sealed class ClubRadarEntry
     public string TeamName { get; init; } = "";
     public string Position { get; init; } = "";
     public int LeagueReputation { get; init; }
+    public float GrowthRemainder { get; init; }
 }
 
 internal sealed class StaffReportEntry
@@ -100,6 +102,7 @@ internal sealed class StaffReportEntry
     public string TeamName { get; init; } = "";
     public string Position { get; init; } = "";
     public int LeagueReputation { get; init; }
+    public float GrowthRemainder { get; init; }
 }
 
 internal sealed class StaffReportStore
@@ -457,7 +460,7 @@ internal sealed class StaffReportStore
                 "Academy Prodigy Surging",
                 $"Your coaching staff believes {name} ({age}) is developing far ahead of schedule{relationContext}. Performances at this level ({rtg} avg over {seasonMinutes} mins) suggest a genuinely higher ceiling than previously projected."
             ),
-            "Breakout" when delta >= 4 => (
+            "Breakout" when delta >= 3 => (
                 "Major Breakthrough",
                 $"Scouts and coaches are raving about {name}'s ({age}) remarkable leap in form{relationContext} ({rtg} avg over {seasonMinutes} mins). His long-term potential appears to have risen significantly."
             ),
@@ -652,7 +655,8 @@ internal sealed class StaffReportStore
                     PA = pa,
                     TeamName = cols.Length > 13 ? UnescapeField(cols[13]) : "",
                     Position = cols.Length > 14 ? UnescapeField(cols[14]) : "",
-                    LeagueReputation = cols.Length > 15 && int.TryParse(cols[15], NumberStyles.Integer, CultureInfo.InvariantCulture, out int lRep) ? lRep : 0
+                    LeagueReputation = cols.Length > 15 && int.TryParse(cols[15], NumberStyles.Integer, CultureInfo.InvariantCulture, out int lRep) ? lRep : 0,
+                    GrowthRemainder = cols.Length > 16 && float.TryParse(cols[16], NumberStyles.Float, CultureInfo.InvariantCulture, out float gRem) ? gRem : 0f
                 });
             }
         }
@@ -672,7 +676,7 @@ internal sealed class StaffReportStore
             sb.Append("#DAYS\t").AppendLine(LastRadarRefreshTotalDays.ToString(CultureInfo.InvariantCulture));
             if (_humanClubDbIndices.Count > 0)
                 sb.Append("#INDICES\t").AppendLine(string.Join(",", _humanClubDbIndices));
-            sb.AppendLine("# UniqueId\tPlayerName\tAge\tRelation\tStatus\tTag\tSummary\tAvgRating\tSeasonMinutes\tDeltaMinutes\tDaysMissed\tCA\tPA\tTeamName\tPosition\tLeagueRep");
+            sb.AppendLine("# UniqueId\tPlayerName\tAge\tRelation\tStatus\tTag\tSummary\tAvgRating\tSeasonMinutes\tDeltaMinutes\tDaysMissed\tCA\tPA\tTeamName\tPosition\tLeagueRep\tGrowthRemainder");
 
             foreach (var e in _radarEntries)
             {
@@ -691,7 +695,8 @@ internal sealed class StaffReportStore
                   .Append(e.PA.ToString(CultureInfo.InvariantCulture)).Append('\t')
                   .Append(EscapeField(e.TeamName)).Append('\t')
                   .Append(EscapeField(e.Position)).Append('\t')
-                  .Append(e.LeagueReputation.ToString(CultureInfo.InvariantCulture))
+                  .Append(e.LeagueReputation.ToString(CultureInfo.InvariantCulture)).Append('\t')
+                  .Append(e.GrowthRemainder.ToString("F4", CultureInfo.InvariantCulture))
                   .AppendLine();
             }
 

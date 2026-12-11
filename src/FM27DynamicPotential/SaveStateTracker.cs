@@ -10,6 +10,7 @@ internal sealed class PlayerHistoryEntry
     public int SixMonthMinutesAccumulator;
     public int CyclesSinceInactivityCheck;
     public int PenalizedInjuryTierThisSeason; // 0 = none, 1 = >=120d, 2 = >=180d
+    public float GrowthRemainder;
 }
 
 internal sealed class SaveStateTracker
@@ -48,9 +49,17 @@ internal sealed class SaveStateTracker
         }
         else if (currentSeasonMinutes < entry.LastSeasonMinutes)
         {
-            // Nova época detetada (reset das estatísticas sazonais do FM)
-            entry.LastSeasonMinutes = 0;
-            entry.PenalizedInjuryTierThisSeason = 0;
+            // Nova época detetada apenas se houver queda acentuada para início de época;
+            // caso contrário é ajuste de calibração de minutos (ex.: Starts/Subs ou fim de duplicação de empréstimo).
+            if (currentSeasonMinutes < 300 && currentSeasonMinutes < entry.LastSeasonMinutes * 0.45f)
+            {
+                entry.LastSeasonMinutes = 0;
+                entry.PenalizedInjuryTierThisSeason = 0;
+            }
+            else
+            {
+                entry.LastSeasonMinutes = currentSeasonMinutes;
+            }
         }
 
         return entry;
@@ -85,11 +94,18 @@ internal sealed class SaveStateTracker
 
         try
         {
+            int formatVersion = 2;
             foreach (var rawLine in File.ReadAllLines(path, Encoding.UTF8))
             {
                 var line = rawLine.Trim();
-                if (string.IsNullOrEmpty(line) || line.StartsWith('#'))
+                if (string.IsNullOrEmpty(line))
                     continue;
+                if (line.StartsWith('#'))
+                {
+                    if (line.Contains("State v3", StringComparison.OrdinalIgnoreCase))
+                        formatVersion = 3;
+                    continue;
+                }
 
                 if (line.StartsWith("META|", StringComparison.Ordinal))
                 {
@@ -118,8 +134,8 @@ internal sealed class SaveStateTracker
                 if (!int.TryParse(parts[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out int uid))
                     continue;
 
-                // Suporta formato v2 (5 colunas) e formato legado v1 (6 colunas)
-                int tierIdx = parts.Length >= 6 ? 5 : 4;
+                int tierIdx = (formatVersion < 3 && parts.Length >= 6) ? 5 : 4;
+                float remainder = (formatVersion >= 3 && parts.Length >= 6) ? ParseFloat(parts[5]) : 0f;
 
                 _players[uid] = new PlayerHistoryEntry
                 {
@@ -127,7 +143,8 @@ internal sealed class SaveStateTracker
                     LastSeasonMinutes = ParseInt(parts[1]),
                     SixMonthMinutesAccumulator = ParseInt(parts[2]),
                     CyclesSinceInactivityCheck = ParseInt(parts[3]),
-                    PenalizedInjuryTierThisSeason = ParseInt(parts[tierIdx])
+                    PenalizedInjuryTierThisSeason = ParseInt(parts[tierIdx]),
+                    GrowthRemainder = Math.Clamp(remainder, -0.50f, 0.99f)
                 };
             }
         }
@@ -144,7 +161,7 @@ internal sealed class SaveStateTracker
             Directory.CreateDirectory(_stateDir);
             string path = GetStateFilePath();
             var sb = new StringBuilder();
-            sb.AppendLine("# FM27 Dynamic Potential Save State v2");
+            sb.AppendLine("# FM27 Dynamic Potential Save State v3");
             sb.AppendLine(string.Create(CultureInfo.InvariantCulture, $"META|{LastEvaluationTotalDays}|{EvaluationCycleCount}"));
             if (ActiveDivisionKeys.Count > 0)
                 sb.AppendLine($"ACTIVEDIVS|{string.Join('|', ActiveDivisionKeys)}");
@@ -152,7 +169,7 @@ internal sealed class SaveStateTracker
             foreach (var p in _players.Values)
             {
                 sb.AppendLine(string.Create(CultureInfo.InvariantCulture,
-                    $"{p.UniqueId}|{p.LastSeasonMinutes}|{p.SixMonthMinutesAccumulator}|{p.CyclesSinceInactivityCheck}|{p.PenalizedInjuryTierThisSeason}"));
+                    $"{p.UniqueId}|{p.LastSeasonMinutes}|{p.SixMonthMinutesAccumulator}|{p.CyclesSinceInactivityCheck}|{p.PenalizedInjuryTierThisSeason}|{p.GrowthRemainder:F4}"));
             }
 
             File.WriteAllText(path, sb.ToString(), Encoding.UTF8);
@@ -164,9 +181,115 @@ internal sealed class SaveStateTracker
     }
 
     private string GetStateFilePath() => Path.Combine(_stateDir, $"{SaveKey}.state");
+    private string GetPlayerCacheFilePath() => Path.Combine(_stateDir, $"{SaveKey}.playercache");
+
+    public bool LoadPlayerCache(
+        List<int> cachedIndices,
+        Dictionary<int, float> cachedOffsets,
+        out int highWaterDbIndex,
+        out int lastFullRescanCycle)
+    {
+        cachedIndices.Clear();
+        cachedOffsets.Clear();
+        highWaterDbIndex = 0;
+        lastFullRescanCycle = 0;
+
+        string path = GetPlayerCacheFilePath();
+        if (!File.Exists(path))
+            return false;
+
+        try
+        {
+            foreach (string rawLine in File.ReadAllLines(path, Encoding.UTF8))
+            {
+                var line = rawLine.Trim();
+                if (string.IsNullOrEmpty(line) || line.StartsWith('#'))
+                    continue;
+
+                if (line.StartsWith("HIGHWATER|", StringComparison.Ordinal))
+                {
+                    var hp = line.Split('|');
+                    if (hp.Length >= 2)
+                        int.TryParse(hp[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out highWaterDbIndex);
+                    if (hp.Length >= 3)
+                        int.TryParse(hp[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out lastFullRescanCycle);
+                    continue;
+                }
+
+                int colonIdx = line.IndexOf(':');
+                if (colonIdx > 0)
+                {
+                    if (int.TryParse(line.AsSpan(0, colonIdx), NumberStyles.Integer, CultureInfo.InvariantCulture, out int dbIdx))
+                    {
+                        cachedIndices.Add(dbIdx);
+                        if (int.TryParse(line.AsSpan(colonIdx + 1), NumberStyles.Integer, CultureInfo.InvariantCulture, out int centis))
+                            cachedOffsets[dbIdx] = centis / 100f;
+                    }
+                }
+                else if (int.TryParse(line, NumberStyles.Integer, CultureInfo.InvariantCulture, out int dbIdx))
+                {
+                    cachedIndices.Add(dbIdx);
+                }
+            }
+
+            return cachedIndices.Count > 0;
+        }
+        catch (Exception ex)
+        {
+            Plugin.Log.LogWarning($"Falha ao ler playercache ({path}): {ex.Message}");
+            cachedIndices.Clear();
+            cachedOffsets.Clear();
+            return false;
+        }
+    }
+
+    public void SavePlayerCache(
+        IReadOnlyList<int> cachedIndices,
+        IReadOnlyDictionary<int, float> cachedOffsets,
+        int highWaterDbIndex,
+        int lastFullRescanCycle)
+    {
+        try
+        {
+            Directory.CreateDirectory(_stateDir);
+            string path = GetPlayerCacheFilePath();
+            var sb = new StringBuilder(cachedIndices.Count * 10 + 64);
+            sb.AppendLine("# FM27 PlayerCache v1");
+            sb.AppendLine(string.Create(CultureInfo.InvariantCulture, $"HIGHWATER|{highWaterDbIndex}|{lastFullRescanCycle}"));
+
+            for (int i = 0; i < cachedIndices.Count; i++)
+            {
+                int dbIdx = cachedIndices[i];
+                if (cachedOffsets.TryGetValue(dbIdx, out float off))
+                {
+                    int centis = (int)Math.Round(off * 100f);
+                    sb.Append(dbIdx.ToString(CultureInfo.InvariantCulture))
+                      .Append(':')
+                      .Append(centis.ToString(CultureInfo.InvariantCulture))
+                      .AppendLine();
+                }
+                else
+                {
+                    sb.AppendLine(dbIdx.ToString(CultureInfo.InvariantCulture));
+                }
+            }
+
+            File.WriteAllText(path, sb.ToString(), Encoding.UTF8);
+        }
+        catch (Exception ex)
+        {
+            Plugin.Log.LogWarning($"Falha ao gravar playercache: {ex.Message}");
+        }
+    }
 
     private static int ParseInt(string s) =>
         int.TryParse(s, NumberStyles.Integer, CultureInfo.InvariantCulture, out int v) ? v : 0;
+
+    public string GetBackfillFilePath() =>
+        Path.Combine(_stateDir, $"{SaveKey}.backfill.tsv");
+
+    private static float ParseFloat(string s) =>
+        float.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out float v) ? v : 0f;
 
     private static string SanitizeFileName(string name)
     {

@@ -8,6 +8,7 @@ internal struct PlayerSnapshot
     public int Age;
     public bool IsRetired;
     public bool IsGoalkeeper;
+    public float PositionRatingOffset;
     public bool IsActiveLeague;
     public bool IsOnActiveLoan;
     public int CA;
@@ -106,11 +107,11 @@ internal static class DynamicPotentialEvaluator
         }
 
         // =====================================================================
-        // 2. SUBIDA DE PA (Dois Caminhos + Escala de Minutos + Instalações)
+        // 2. SUBIDA DE PA (Curva Contínua 30d + Acumulador de Decimais)
         // =====================================================================
         if (paChange == 0 && p.Age >= 16 && p.Age <= maxGrowthAge && !p.IsCurrentlyInjured)
         {
-            int growth = EvaluateGrowth(in p, deltaMinutes, maxGrowthAge, facGrowthMult, effFacility, cfg, rng, out string growthReason);
+            int growth = EvaluateGrowth(in p, history, deltaMinutes, maxGrowthAge, facGrowthMult, effFacility, cfg, rng, out string growthReason);
             if (growth > 0)
             {
                 paChange += growth;
@@ -131,8 +132,9 @@ internal static class DynamicPotentialEvaluator
                 p.DaysMissedThisSeason < 45 &&
                 p.PA > p.CA)
             {
-                // Proteção absoluta de bons suplentes / rotação
-                if (p.AverageRating < cfg.ProtectedSubMinRating.Value)
+                // Proteção absoluta de bons suplentes / rotação (em nota ajustada por posição)
+                float adjRtgForDecay = GetAdjustedRating(in p, cfg);
+                if (adjRtgForDecay < cfg.ProtectedSubMinRating.Value)
                 {
                     if (history.SixMonthMinutesAccumulator < cfg.MinMinutesPer6Months.Value)
                     {
@@ -153,7 +155,7 @@ internal static class DynamicPotentialEvaluator
                     else if (cfg.EnableFlopDecay.Value &&
                              history.SixMonthMinutesAccumulator >= 500 &&
                              p.AverageRating > 0.1f &&
-                             p.AverageRating <= cfg.FlopMaxRating.Value)
+                             adjRtgForDecay <= cfg.FlopMaxRating.Value)
                     {
                         double prob = Math.Clamp(0.50 * facDecayMult, 0.15, 0.85);
                         if (rng.NextDouble() <= prob)
@@ -171,6 +173,9 @@ internal static class DynamicPotentialEvaluator
             history.SixMonthMinutesAccumulator = 0;
             history.CyclesSinceInactivityCheck = 0;
         }
+
+        if (paChange < 0 && history.GrowthRemainder > 0f)
+            history.GrowthRemainder = 0f;
 
         if (paChange == 0)
             return new EvaluationDecision(p.PA, p.PA, effFacility, "");
@@ -219,17 +224,107 @@ internal static class DynamicPotentialEvaluator
         decayMult = Math.Clamp(1.0f + decayOffset, 0.58f, 1.28f);
     }
 
+    public static float GetAdjustedRating(in PlayerSnapshot p, ModConfig cfg)
+    {
+        if (p.AverageRating <= 0.1f || !cfg.EnablePositionRatingOffsets.Value)
+            return p.AverageRating;
+        return p.AverageRating + p.PositionRatingOffset;
+    }
+
     private static float ComputeMinutesFactor(int seasonMinutes, int minRequired)
     {
         if (seasonMinutes < minRequired) return 0.0f;
-        if (seasonMinutes < 600) return 0.40f;
-        if (seasonMinutes < 1200) return 0.75f;
-        if (seasonMinutes < 2000) return 1.00f;
-        return 1.15f;
+        double t = Math.Clamp((seasonMinutes - minRequired) / 2100.0, 0.0, 1.0);
+        return (float)(0.45 + 0.70 * Math.Pow(t, 0.75));
+    }
+
+    private static double ComputeAgePlasticity(int age, bool isGoalkeeper)
+    {
+        double effAge = (isGoalkeeper && age > 16)
+            ? 16.0 + (age - 16.0) * (11.0 / 13.0)
+            : age;
+        if (effAge > 27.01) return 0.0;
+        double t = Math.Clamp((effAge - 16.0) / 11.0, 0.0, 1.0);
+        return 1.25 - 0.90 * Math.Pow(t, 1.25);
+    }
+
+    private static double ComputeWorldRarityMultiplier(int pa) =>
+        1.15 / (1.0 + Math.Exp((pa - 152.0) / 16.0));
+
+    private static double ComputeLeagueMultiplier(in PlayerSnapshot p, ModConfig cfg)
+    {
+        if (!cfg.EnableLeagueReputationModifier.Value || p.LeagueReputation <= 0)
+            return 1.0;
+
+        int seniorCap = Math.Min(200, Math.Clamp((int)Math.Round(p.LeagueReputation * 0.92), 40, 185) + 15);
+        int protectCap = GetLeagueNormalPACap(p.LeagueReputation, p.Age, p.YouthFacilityRating);
+
+        double raw;
+        if (p.PA <= seniorCap)
+        {
+            double dSenior = seniorCap - p.PA;
+            if (dSenior > 15.0)
+                raw = 1.0 + 0.45 * Math.Tanh((dSenior - 15.0) / 25.0);
+            else
+                raw = 0.45 + 0.55 * Math.Pow(dSenior / 15.0, 0.85);
+        }
+        else if (protectCap > seniorCap && p.PA <= protectCap)
+        {
+            // U18 protegido por youthFloor em competição juvenil/baixa reputação:
+            // sem bónus de desafio sénior (>1.0), ritmo de formação controlado (0.45..0.85).
+            double span = protectCap - seniorCap;
+            double frac = Math.Clamp((protectCap - p.PA) / span, 0.0, 1.0);
+            raw = 0.45 + 0.40 * Math.Pow(frac, 0.85);
+        }
+        else
+        {
+            double over = p.PA - protectCap;
+            raw = 0.45 * Math.Exp(-0.06 * over);
+        }
+
+        double w = Math.Clamp(cfg.LeagueReputationWeight.Value, 0f, 2f);
+        return Math.Clamp(1.0 + (raw - 1.0) * w, 0.08, 1.60);
+    }
+
+    private static float ComputeRequiredAdjustedRating(
+        in PlayerSnapshot p,
+        float baseReqRating,
+        ModConfig cfg,
+        out bool isLowerLeagueFarOver)
+    {
+        isLowerLeagueFarOver = false;
+        float leaguePenalty = 0f;
+
+        if (cfg.EnableLeagueReputationModifier.Value && p.LeagueReputation > 0)
+        {
+            int cap = GetLeagueNormalPACap(p.LeagueReputation, p.Age, p.YouthFacilityRating);
+            int over = Math.Max(0, p.PA - cap);
+            if (over > 0)
+            {
+                if (p.LeagueReputation >= 145)
+                {
+                    leaguePenalty = Math.Min(0.45f, 0.020f * over);
+                }
+                else
+                {
+                    leaguePenalty = Math.Min(0.90f, 0.040f * over);
+                    if (over > 10)
+                        isLowerLeagueFarOver = true;
+                }
+            }
+        }
+
+        float eliteFloor = p.PA > 165 ? 7.30f + 0.008f * (p.PA - 165) : 0f;
+        float combined = baseReqRating + leaguePenalty;
+        if (isLowerLeagueFarOver)
+            combined = Math.Min(combined, cfg.OverqualifiedMinRating.Value);
+
+        return Math.Max(combined, eliteFloor);
     }
 
     private static int EvaluateGrowth(
         in PlayerSnapshot p,
+        PlayerHistoryEntry history,
         int deltaMinutes,
         int maxGrowthAge,
         float facGrowthMult,
@@ -243,20 +338,20 @@ internal static class DynamicPotentialEvaluator
         float minutesFactor = ComputeMinutesFactor(p.SeasonMinutes, cfg.MinSeasonMinutesForGrowth.Value);
         if (minutesFactor <= 0f ||
             deltaMinutes < cfg.MinCycleDeltaMinutesForGrowth.Value ||
-            p.AverageRating <= 0.1f)
+            p.AverageRating < cfg.RawMinRatingFloor.Value)
         {
             return 0;
         }
 
+        float adjRating = GetAdjustedRating(in p, cfg);
         int gap = p.PA - p.CA;
         bool nearCeiling = gap <= cfg.NearCeilingMaxGap.Value || p.CA >= (int)(p.PA * 0.85f);
 
-        // Caminho 1 (Proximidade do Teto) vs Caminho 2 (Rendimento Excecional / Yamal / Empréstimo) vs Caminho 3 (Ironman)
-        bool qualifiesPath1 = nearCeiling && p.AverageRating >= cfg.MinRatingNearCeiling.Value;
+        bool qualifiesPath1 = nearCeiling && adjRating >= cfg.MinRatingNearCeiling.Value;
         float breakoutThreshold = p.Age <= 17
             ? cfg.MinRatingProdigyU17.Value
             : (p.Age <= 25 ? cfg.MinRatingBreakoutU25.Value : cfg.MinRatingBreakout26To27.Value);
-        bool qualifiesPath2 = p.Age <= maxGrowthAge && p.AverageRating >= breakoutThreshold;
+        bool qualifiesPath2 = p.Age <= maxGrowthAge && adjRating >= breakoutThreshold;
 
         int effectiveHighCycleMins = GetEffectiveHighCycleMinutes(cfg);
         int extremeCycleMins = (int)Math.Round(effectiveHighCycleMins * 1.25f);
@@ -266,111 +361,90 @@ internal static class DynamicPotentialEvaluator
                                 !qualifiesPath2 &&
                                 nearCeiling &&
                                 p.Age <= maxGrowthAge &&
-                                p.AverageRating >= cfg.IronmanMinRating.Value &&
+                                adjRating >= cfg.IronmanMinRating.Value &&
                                 (p.SeasonMinutes >= cfg.IronmanSeasonMinutes.Value || deltaMinutes >= effectiveHighCycleMins);
 
         if (!qualifiesPath1 && !qualifiesPath2 && !qualifiesIronman)
             return 0;
 
-        // League Reputation Modifier (relative to Player PA, with Late Bloomer / Outlier exception)
-        float leagueRepMult = 1.0f;
-        bool isOverqualifiedOutlier = false;
-        if (!CheckLeagueReputationEligibility(in p, deltaMinutes, cfg, out leagueRepMult, out isOverqualifiedOutlier))
+        float baseReqRating = qualifiesPath1
+            ? cfg.MinRatingNearCeiling.Value
+            : (qualifiesPath2 ? breakoutThreshold : cfg.IronmanMinRating.Value);
+
+        float totalReqAdj = ComputeRequiredAdjustedRating(in p, baseReqRating, cfg, out bool isLowerLeagueFarOver);
+        if (adjRating < totalReqAdj)
             return 0;
 
-        // Soft Cap para PA muito alto
-        if (p.PA >= 170 && p.AverageRating < 7.38f)
-            return 0;
-        if (p.PA >= 182 && p.AverageRating < 7.45f)
+        double bAge = ComputeAgePlasticity(p.Age, p.IsGoalkeeper);
+        if (bAge <= 0.0)
             return 0;
 
-        // Plasticidade base por faixa etária (ciclo bimestral de 60 dias)
-        float baseMin, baseMax;
+        double mPerf;
         if (qualifiesIronman)
         {
-            baseMin = 1.0f;
-            baseMax = 2.5f;
-        }
-        else if (p.Age <= 21)
-        {
-            baseMin = 1.5f;
-            baseMax = qualifiesPath1 && qualifiesPath2 ? 5.5f : 4.5f;
-        }
-        else if (p.Age <= 25)
-        {
-            baseMin = 1.0f;
-            baseMax = qualifiesPath1 && qualifiesPath2 ? 4.0f : 3.2f;
-        }
-        else // 26-27 (ou 26-29 GR)
-        {
-            baseMin = 0.8f;
-            baseMax = 2.2f;
-        }
-
-        float ratingFactor;
-        if (qualifiesIronman)
-        {
-            ratingFactor = 0.72f;
+            mPerf = 0.65;
         }
         else
         {
-            float ratingExcess = Math.Max(0f, p.AverageRating - (qualifiesPath1 ? cfg.MinRatingNearCeiling.Value : breakoutThreshold));
-            ratingFactor = 1.0f + Math.Min(0.65f, ratingExcess * 1.4f);
+            double er = Math.Max(0.0, adjRating - totalReqAdj);
+            mPerf = 0.85 + 1.45 * (er / (er + 0.35));
         }
 
-        float effortMult = 1.0f;
-        double effortProbBonus = 0.0;
-        if (cfg.EnableWorkloadBonus.Value && p.AverageRating >= cfg.IronmanMinRating.Value)
+        double mEffort = 1.0;
+        if (cfg.EnableWorkloadBonus.Value && adjRating >= cfg.IronmanMinRating.Value)
         {
             if (deltaMinutes >= extremeCycleMins)
-            {
-                effortMult = 1.20f;
-                effortProbBonus = 0.08;
-            }
+                mEffort = 1.20;
             else if (deltaMinutes >= effectiveHighCycleMins)
-            {
-                effortMult = 1.12f;
-                effortProbBonus = 0.05;
-            }
+                mEffort = 1.12;
         }
 
         int det = GetOrDefault(p.Determination, 11);
         int prof = GetOrDefault(p.Professionalism, 11);
         int amb = GetOrDefault(p.Ambition, 11);
         float personalityAvg = (det + prof + amb) / 3.0f;
-        float personalityMult = Math.Clamp(0.50f + (personalityAvg - 6.0f) * 0.065f, 0.35f, 1.45f);
+        double mPers = Math.Clamp(0.50f + (personalityAvg - 6.0f) * 0.065f, 0.35f, 1.45f);
 
-        float softCapMult = p.PA switch
-        {
-            < 110 => 1.15f,
-            < 145 => 0.85f,
-            < 165 => 0.55f,
-            < 178 => 0.32f,
-            _ => 0.18f
-        };
+        double mLiga = ComputeLeagueMultiplier(in p, cfg);
+        double mMundo = ComputeWorldRarityMultiplier(p.PA);
+        double periodScale = Math.Clamp(cfg.EvaluationPeriodDays.Value / 30.0, 0.25, 3.0);
 
-        float facProbMult = Math.Clamp(1.0f + (facGrowthMult - 1.0f) * 0.6f, 0.85f, 1.15f);
-        double triggerChance = Math.Clamp(
-            0.55 * personalityMult * softCapMult * ratingFactor * Math.Min(1.0f, minutesFactor + 0.15f) * facProbMult + effortProbBonus,
-            0.08,
-            0.90);
-
-        if (rng.NextDouble() > triggerChance)
+        double mu = bAge * mPerf * mLiga * mMundo * minutesFactor * mPers * facGrowthMult * mEffort * periodScale;
+        if (mu <= 0.0)
             return 0;
 
-        double rawRoll = baseMin + rng.NextDouble() * (baseMax - baseMin);
-        int gain = (int)Math.Round(rawRoll * personalityMult * softCapMult * ratingFactor * minutesFactor * facGrowthMult * effortMult * leagueRepMult);
-        int maxAllowedGain = isOverqualifiedOutlier ? Math.Min(2, cfg.MaxPAIncreasePerCycle.Value) : cfg.MaxPAIncreasePerCycle.Value;
-        gain = Math.Clamp(Math.Max(1, gain), 1, maxAllowedGain);
+        // Conservação total dos decimais com variância orgânica (limiar mensal [0.80, 1.20])
+        double tildeMu = mu * (0.85 + rng.NextDouble() * 0.30);
+        double accumulated = history.GrowthRemainder + tildeMu;
+        double threshold = 0.80 + rng.NextDouble() * 0.40;
+
+        if (accumulated < threshold)
+        {
+            history.GrowthRemainder = (float)Math.Clamp(accumulated, -0.25, 0.99);
+            return 0;
+        }
+
+        int maxAllowedGain = isLowerLeagueFarOver
+            ? Math.Min(2, cfg.MaxPAIncreasePerCycle.Value)
+            : cfg.MaxPAIncreasePerCycle.Value;
+
+        accumulated -= 1.0;
+        int extra = accumulated >= 1.0 ? (int)Math.Floor(accumulated) : 0;
+        int gain = Math.Clamp(1 + extra, 1, maxAllowedGain);
+        accumulated -= (gain - 1);
+        history.GrowthRemainder = (float)Math.Clamp(accumulated, -0.25, 0.99);
 
         string pathTag = qualifiesIronman
             ? "Ironman"
             : (qualifiesPath1 && !qualifiesPath2
                 ? "NearCeiling"
                 : (p.Age <= 17 ? "ProdigyU17" : "Breakout"));
+        string adjTag = cfg.EnablePositionRatingOffsets.Value && Math.Abs(p.PositionRatingOffset) >= 0.005f
+            ? $",adj={adjRating:F2}"
+            : "";
         string facTag = cfg.EnableFacilitiesModifier.Value ? $",Fac={effFacility:F0}" : "";
         string repTag = (cfg.EnableLeagueReputationModifier.Value && p.LeagueReputation > 0) ? $",Rep={p.LeagueReputation}" : "";
-        reason = $"{pathTag}(rtg={p.AverageRating:F2},min={p.SeasonMinutes},+{deltaMinutes}m{facTag}{repTag})";
+        reason = $"{pathTag}(rtg={p.AverageRating:F2}{adjTag},mu={mu:F2},min={p.SeasonMinutes},+{deltaMinutes}m{facTag}{repTag})";
         return gain;
     }
 
@@ -399,89 +473,18 @@ internal static class DynamicPotentialEvaluator
         if (!cfg.EnableLeagueReputationModifier.Value || p.LeagueReputation <= 0 || p.LeagueReputation >= 140)
             return 0f;
 
-        int expectedPa = GetExpectedLeaguePA(p.LeagueReputation, p.Age, p.YouthFacilityRating);
-        int overLeague = p.PA - expectedPa;
-        if (overLeague <= 15) return 0f;
-        if (overLeague <= 25)
-        {
-            float extraRtg = 0.30f + ((overLeague - 15) / 10f) * 0.20f;
-            return Math.Min(cfg.OverqualifiedMinRating.Value - 0.15f, 7.30f + extraRtg);
-        }
-        return cfg.OverqualifiedMinRating.Value;
-    }
-
-    private static bool CheckLeagueReputationEligibility(
-        in PlayerSnapshot p,
-        int deltaMinutes,
-        ModConfig cfg,
-        out float leagueRepMult,
-        out bool isOverqualifiedOutlier)
-    {
-        leagueRepMult = 1.0f;
-        isOverqualifiedOutlier = false;
-
-        if (!cfg.EnableLeagueReputationModifier.Value || p.LeagueReputation <= 0)
-            return true;
-
-        int expectedPa = GetExpectedLeaguePA(p.LeagueReputation, p.Age, p.YouthFacilityRating);
-        int diff = expectedPa - p.PA; // >0 = stronger league than player; <0 = player above league
-        float w = Math.Clamp(cfg.LeagueReputationWeight.Value, 0f, 2f);
-
-        if (diff >= 10)
-        {
-            // Punching above weight in a stronger league -> challenge bonus (up to ~1.18x)
-            float bonus = Math.Clamp((diff - 10) * 0.006f + 0.05f, 0.05f, 0.18f) * w;
-            leagueRepMult = Math.Clamp(1.0f + bonus, 1.0f, 1.25f);
-            return true;
-        }
-
-        if (diff >= -15)
-        {
-            // Appropriate division level (also naturally covers lower-league late bloomers)
-            leagueRepMult = 1.0f;
-            return true;
-        }
-
-        int overLeague = -diff; // > 15
-
-        // Top-tier leagues (Rep >= 140, e.g. Liga Portugal, Eredivisie, Top 5):
-        // allow Champions League contenders to grow under the existing elite soft caps (7.38 / 7.45)
-        // with only a gentle dampener instead of the lower-league 8.00 wall.
-        if (p.LeagueReputation >= 140)
-        {
-            float damp = overLeague <= 25 ? 0.12f : 0.22f;
-            leagueRepMult = Math.Clamp(1.0f - (damp * w), 0.72f, 1.0f);
-            return true;
-        }
-
-        if (overLeague <= 25)
-        {
-            // Moderately above a lower-tier league -> require dominant rating (~7.60..7.80)
-            float requiredRtg = GetLeagueRequiredRatingFloor(in p, cfg);
-            if (p.AverageRating < requiredRtg)
-                return false;
-
-            leagueRepMult = Math.Clamp(1.0f - (0.25f * w), 0.55f, 1.0f);
-            return true;
-        }
-
-        // Far above a lower-tier league (overLeague > 25): 7.x is merely expected for current PA.
-        // Only extraordinary, sustained dominance (>= OverqualifiedMinRating, default 8.00) can exceed PA.
-        if (p.AverageRating < cfg.OverqualifiedMinRating.Value ||
-            p.SeasonMinutes < 900 ||
-            deltaMinutes < 240)
-        {
-            return false;
-        }
-
-        isOverqualifiedOutlier = true;
-        leagueRepMult = Math.Clamp(1.0f - (0.35f * w), 0.45f, 1.0f);
-        return true;
+        int cap = GetLeagueNormalPACap(p.LeagueReputation, p.Age, p.YouthFacilityRating);
+        int over = Math.Max(0, p.PA - cap);
+        if (over <= 0) return 0f;
+        float penalty = p.LeagueReputation >= 145
+            ? Math.Min(0.45f, 0.020f * over)
+            : Math.Min(0.90f, 0.040f * over);
+        return Math.Min(cfg.OverqualifiedMinRating.Value, cfg.MinRatingNearCeiling.Value + penalty);
     }
 
     private static int GetEffectiveHighCycleMinutes(ModConfig cfg)
     {
-        float periodScale = Math.Clamp(cfg.EvaluationPeriodDays.Value / 60f, 0.25f, 3.0f);
+        float periodScale = Math.Clamp(cfg.EvaluationPeriodDays.Value / 30f, 0.25f, 3.0f);
         return Math.Max(
             cfg.MinCycleDeltaMinutesForGrowth.Value,
             (int)Math.Round(cfg.HighEffortCycleMinutes.Value * periodScale));
@@ -512,6 +515,9 @@ internal static class DynamicPotentialEvaluator
             ? Math.Max(p.SeasonMinutes, history.SixMonthMinutesAccumulator)
             : p.SeasonMinutes;
 
+        float adjRating = GetAdjustedRating(in p, cfg);
+        float posOffset = cfg.EnablePositionRatingOffsets.Value ? p.PositionRatingOffset : 0f;
+
         int maxGrowthAge = p.IsGoalkeeper ? 29 : 27;
         int gap = p.PA - p.CA;
         bool nearCeiling = gap <= cfg.NearCeilingMaxGap.Value || p.CA >= (int)(p.PA * 0.85f);
@@ -520,26 +526,29 @@ internal static class DynamicPotentialEvaluator
             : (p.Age <= 25 ? cfg.MinRatingBreakoutU25.Value : cfg.MinRatingBreakout26To27.Value);
 
         int effectiveHighCycleMins = GetEffectiveHighCycleMinutes(cfg);
+        bool qualifiesPath1 = nearCeiling && adjRating >= cfg.MinRatingNearCeiling.Value;
+        bool qualifiesPath2 = adjRating >= breakoutThreshold;
         bool meetsIronman = cfg.EnableWorkloadBonus.Value &&
+                            !qualifiesPath1 &&
+                            !qualifiesPath2 &&
                             nearCeiling &&
-                            p.AverageRating >= cfg.IronmanMinRating.Value &&
+                            adjRating >= cfg.IronmanMinRating.Value &&
                             (p.SeasonMinutes >= cfg.IronmanSeasonMinutes.Value || deltaMinutes >= effectiveHighCycleMins);
 
-        float leagueReqFloor = GetLeagueRequiredRatingFloor(in p, cfg);
-        bool meetsGrowthRating = ((nearCeiling && p.AverageRating >= cfg.MinRatingNearCeiling.Value) ||
-                                  p.AverageRating >= breakoutThreshold ||
-                                  meetsIronman) &&
-                                 (leagueReqFloor <= 0f || p.AverageRating >= leagueReqFloor);
+        float baseReqAdj = qualifiesPath1
+            ? cfg.MinRatingNearCeiling.Value
+            : (qualifiesPath2 ? breakoutThreshold : cfg.IronmanMinRating.Value);
+        float totalReqAdj = ComputeRequiredAdjustedRating(in p, baseReqAdj, cfg, out _);
+
+        bool meetsGrowthRating = (qualifiesPath1 || qualifiesPath2 || meetsIronman) &&
+                                 p.AverageRating >= cfg.RawMinRatingFloor.Value &&
+                                 adjRating >= totalReqAdj;
 
         if (p.Age <= maxGrowthAge && p.PA < 200 && p.AverageRating > 0.1f && meetsGrowthRating)
         {
             string rtg = p.AverageRating.ToString("F2", System.Globalization.CultureInfo.InvariantCulture);
-            float requiredRatingVal = nearCeiling && p.AverageRating >= cfg.MinRatingNearCeiling.Value
-                ? cfg.MinRatingNearCeiling.Value
-                : (p.AverageRating >= breakoutThreshold ? breakoutThreshold : cfg.IronmanMinRating.Value);
-            if (leagueReqFloor > requiredRatingVal)
-                requiredRatingVal = leagueReqFloor;
-            string reqRtg = requiredRatingVal.ToString("F2", System.Globalization.CultureInfo.InvariantCulture);
+            float requiredRawVal = Math.Max(cfg.RawMinRatingFloor.Value, totalReqAdj - posOffset);
+            string reqRtg = requiredRawVal.ToString("F2", System.Globalization.CultureInfo.InvariantCulture);
             int needSeason = Math.Max(0, cfg.MinSeasonMinutesForGrowth.Value - p.SeasonMinutes);
             int needCycle = Math.Max(0, cfg.MinCycleDeltaMinutesForGrowth.Value - deltaMinutes);
 
@@ -548,7 +557,7 @@ internal static class DynamicPotentialEvaluator
                 status = RadarStatus.TrendingUp;
                 if (needCycle == 0)
                 {
-                    tag = meetsIronman && p.AverageRating < cfg.MinRatingNearCeiling.Value ? "Ironman" : "On Track";
+                    tag = meetsIronman ? "Ironman" : "On Track";
                     summary = $"On track ({rtg} avg >= {reqRtg}, {p.SeasonMinutes}m). Maintain form until the next evaluation for a potential boost.";
                 }
                 else
@@ -595,7 +604,7 @@ internal static class DynamicPotentialEvaluator
         {
             if (sixMonthMins < cfg.MinMinutesPer6Months.Value &&
                 p.DaysMissedThisSeason < 60 &&
-                (p.AverageRating <= 0.1f || p.AverageRating < cfg.ProtectedSubMinRating.Value))
+                (p.AverageRating <= 0.1f || adjRating < cfg.ProtectedSubMinRating.Value))
             {
                 status = RadarStatus.StagnationRisk;
                 tag = "Low Minutes";
@@ -607,10 +616,11 @@ internal static class DynamicPotentialEvaluator
             if (cfg.EnableFlopDecay.Value &&
                 sixMonthMins >= 500 &&
                 p.AverageRating > 0.1f &&
-                p.AverageRating <= cfg.FlopMaxRating.Value)
+                adjRating <= cfg.FlopMaxRating.Value)
             {
                 string rtg = p.AverageRating.ToString("F2", System.Globalization.CultureInfo.InvariantCulture);
-                string flopMax = cfg.FlopMaxRating.Value.ToString("F2", System.Globalization.CultureInfo.InvariantCulture);
+                float rawFlopMax = Math.Max(4.00f, cfg.FlopMaxRating.Value - posOffset);
+                string flopMax = rawFlopMax.ToString("F2", System.Globalization.CultureInfo.InvariantCulture);
                 status = RadarStatus.FormRisk;
                 tag = "Form Alert";
                 summary = $"Disastrous form ({rtg} avg <= {flopMax} over {sixMonthMins}m). Needs rating > {flopMax} to avoid potential loss.";
@@ -752,6 +762,10 @@ internal static class DynamicPotentialEvaluator
                 : $"High injury load ({p.DaysMissedThisSeason}d missed) — keep training intensity moderate and monitor fatigue.";
             return true;
         }
+
+        // Titulares seniores já afirmados perto do teto não precisam de aparecer em Prospects
+        if (isNearCeiling && (gap <= 10 || (p.Age >= 21 && p.SeasonMinutes >= 450)))
+            return false;
 
         int lc20 = StaffReportStore.NormalizeLeagueCap20(p.LeagueReputation, p.Age, p.YouthFacilityRating);
         int topProspectMinPp = lc20 > 0 ? Math.Clamp(lc20, 7, 14) : 14;

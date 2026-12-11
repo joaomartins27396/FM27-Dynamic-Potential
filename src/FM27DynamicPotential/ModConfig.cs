@@ -65,6 +65,17 @@ internal sealed class ModConfig
     public ConfigEntry<bool> WriteStaffReportTextFile { get; }
     public ConfigEntry<int> RadarRefreshPeriodDays { get; }
 
+    // Position Rating Offsets
+    public ConfigEntry<bool> EnablePositionRatingOffsets { get; }
+    public ConfigEntry<float> RawMinRatingFloor { get; }
+    public ConfigEntry<float> OffsetGoalkeeper { get; }
+    public ConfigEntry<float> OffsetCentreBackAndDM { get; }
+    public ConfigEntry<float> OffsetCentralMidfielder { get; }
+    public ConfigEntry<float> OffsetFullBackAndWingBack { get; }
+    public ConfigEntry<float> OffsetAttackingMidfielder { get; }
+    public ConfigEntry<float> OffsetWingerAndWideMid { get; }
+    public ConfigEntry<float> OffsetStriker { get; }
+
     // Safety
     public ConfigEntry<bool> AllowDecayBelowCA { get; }
 
@@ -81,8 +92,8 @@ internal sealed class ModConfig
         MaxConsolePlayerLogsPerCycle = cfg.Bind("General", "MaxConsolePlayerLogsPerCycle", 25,
             "Maximum number of individual [DynamicPotential:PA] lines logged to LogOutput.log per cycle (the CSV always records 100%).");
 
-        EvaluationPeriodDays = cfg.Bind("Evaluation", "EvaluationPeriodDays", 60,
-            "In-game days between PA evaluation cycles (default: 60 = bi-monthly).");
+        EvaluationPeriodDays = cfg.Bind("Evaluation", "EvaluationPeriodDays", 30,
+            "In-game days between PA evaluation cycles (default: 30 = monthly).");
         ForceEvaluateOnNextDay = cfg.Bind("Evaluation", "ForceEvaluateOnNextDay", false,
             "If true, forces a full evaluation on the next day advance (useful for testing) and automatically resets to false.");
 
@@ -100,12 +111,12 @@ internal sealed class ModConfig
             "Minimum accumulated season minutes (~3-4 matches) required for PA growth eligibility.");
         MinCycleDeltaMinutesForGrowth = cfg.Bind("Growth", "MinCycleDeltaMinutesForGrowth", 120,
             "Minimum minutes played since the previous evaluation cycle to avoid rewarding stale matches repeatedly.");
-        MaxPAIncreasePerCycle = cfg.Bind("Growth", "MaxPAIncreasePerCycle", 8,
-            "Maximum PA increase allowed in a single evaluation cycle.");
+        MaxPAIncreasePerCycle = cfg.Bind("Growth", "MaxPAIncreasePerCycle", 4,
+            "Maximum PA increase allowed in a single 30-day evaluation cycle.");
         EnableWorkloadBonus = cfg.Bind("Growth", "EnableWorkloadBonus", true,
             "Rewards players with very high match minutes during the evaluation period or season (Ironman/effort bonus).");
-        HighEffortCycleMinutes = cfg.Bind("Growth", "HighEffortCycleMinutes", 540,
-            "Cycle delta minutes (for a 60-day cycle, ~6 full matches; scaled automatically with EvaluationPeriodDays) to trigger the cycle effort bonus.");
+        HighEffortCycleMinutes = cfg.Bind("Growth", "HighEffortCycleMinutes", 270,
+            "Cycle delta minutes (for a 30-day cycle, ~3 full matches; scaled automatically with EvaluationPeriodDays) to trigger the cycle effort bonus.");
         IronmanSeasonMinutes = cfg.Bind("Growth", "IronmanSeasonMinutes", 2400,
             "Season minutes threshold (~27 full matches) to qualify for the Ironman near-ceiling rating tolerance.");
         IronmanMinRating = cfg.Bind("Growth", "IronmanMinRating", 6.95f,
@@ -167,6 +178,25 @@ internal sealed class ModConfig
             "Also exports a human-readable text summary of your club's reports to BepInEx/FM27DynamicPotential_StaffReport.txt.");
         RadarRefreshPeriodDays = cfg.Bind("Reports", "RadarRefreshPeriodDays", 7,
             "In-game days between automatic Club Radar refreshes (0 = only at evaluation cycles).");
+
+        EnablePositionRatingOffsets = cfg.Bind("PositionOffsets", "EnablePositionRatingOffsets", true,
+            "Normalizes player match ratings by natural position so GKs, CBs, DMs and MCs are evaluated fairly alongside attackers.");
+        RawMinRatingFloor = cfg.Bind("PositionOffsets", "RawMinRatingFloor", 6.80f,
+            "Absolute minimum raw match rating required for PA growth regardless of positional offset.");
+        OffsetGoalkeeper = cfg.Bind("PositionOffsets", "OffsetGoalkeeper", 0.30f,
+            "Rating offset applied to Goalkeepers (GK).");
+        OffsetCentreBackAndDM = cfg.Bind("PositionOffsets", "OffsetCentreBackAndDM", 0.20f,
+            "Rating offset applied to Centre-Backs (DC) and Defensive Midfielders (DM).");
+        OffsetCentralMidfielder = cfg.Bind("PositionOffsets", "OffsetCentralMidfielder", 0.10f,
+            "Rating offset applied to Central Midfielders (MC).");
+        OffsetFullBackAndWingBack = cfg.Bind("PositionOffsets", "OffsetFullBackAndWingBack", 0.00f,
+            "Rating offset applied to Full-Backs and Wing-Backs (DL/DR/WBL/WBR).");
+        OffsetAttackingMidfielder = cfg.Bind("PositionOffsets", "OffsetAttackingMidfielder", 0.00f,
+            "Rating offset applied to Central Attacking Midfielders (AMC).");
+        OffsetWingerAndWideMid = cfg.Bind("PositionOffsets", "OffsetWingerAndWideMid", -0.05f,
+            "Rating offset applied to Wingers and Wide Midfielders (ML/MR/AML/AMR).");
+        OffsetStriker = cfg.Bind("PositionOffsets", "OffsetStriker", -0.10f,
+            "Rating offset applied to Strikers / Forwards (ST).");
 
         AllowDecayBelowCA = cfg.Bind("Safety", "AllowDecayBelowCA", false,
             "Never allow PA < CA when false (strongly recommended to prevent artificial regression in FM's engine).");

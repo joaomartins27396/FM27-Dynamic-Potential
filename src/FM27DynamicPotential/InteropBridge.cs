@@ -8,6 +8,7 @@ using Il2CppInterop.Runtime;
 using SI.Bindable;
 using SI.Bindable.Reference.Core;
 using SI.Core;
+using SI.Interop;
 
 namespace FM27DynamicPotential;
 
@@ -29,12 +30,33 @@ internal static class KnownProperties
     public static readonly PropertyID LoanClub = new(1902993968);
     public static readonly PropertyID Division = new(926162976);
     public static readonly PropertyID AbilityGoalkeeper = new(1634428004);
+    public static readonly PropertyID AbilityCentreBack = new(1280459857);
+    public static readonly PropertyID AbilityDefensiveMidfielder = new(1263881581);
+    public static readonly PropertyID AbilityCentreMidfielder = new(1232098127);
+    public static readonly PropertyID AbilityLeftBack = new(1950495027);
+    public static readonly PropertyID AbilityRightBack = new(1348023409);
+    public static readonly PropertyID AbilityLeftWingBack = new(1668891720);
+    public static readonly PropertyID AbilityRightWingBack = new(1953986165);
+    public static readonly PropertyID AbilityAttackingMidfielder = new(1094940977);
+    public static readonly PropertyID AbilityLeftMidfielder = new(1328638278);
+    public static readonly PropertyID AbilityRightMidfielder = new(1867932009);
+    public static readonly PropertyID AbilityLeftWinger = new(1277188682);
+    public static readonly PropertyID AbilityRightWinger = new(860581705);
+    public static readonly PropertyID AbilityForward = new(1131242041);
     public static readonly PropertyID PositionCombinedString = new(1349481289);
 
     public static readonly PropertyID PlayerCurrentAbility = new(1346584898);
     public static readonly PropertyID PlayerPotentialAbility = new(1347436866);
+    public static readonly PropertyID Editor = new(1701079412);
+    public static readonly PropertyID FindField = new(1496470138);
+    public static readonly PropertyID PropertyValue = new(1886680684);
+    public static readonly ContextID IdContext = new(0x69642020);
 
     public static readonly PropertyID Minutes = new(1900760429);
+    public static readonly PropertyID SeasonStats = new(961034585);
+    public static readonly PropertyID SeasonStatsCombinedRow = new(1248282672);
+    public static readonly PropertyID StartingAppearances = new(1380995946);
+    public static readonly PropertyID SubAppearances = new(1465088049);
     public static readonly PropertyID ClubAppearancesThisSeason = new(1414297932);
     public static readonly PropertyID ClubAverageRatingThisSeason = new(947483209);
     public static readonly PropertyID LoanAppearances = new(1500394548);
@@ -63,10 +85,12 @@ internal sealed class InteropBridge
     private const int CompSlotCount = 16;
     private const int TeamSlotCount = 16;
     private const int DetailSlotCount = 32;
+    private const int NormalEvalSlotConcurrency = 8;
+    private const int BackfillSlotConcurrency = 4;
 
     private const int PreFilterTimeoutTicks = 5;
     private const int ClubTimeoutTicks = 8;
-    private const int DetailTimeoutTicks = 6;
+    private const int DetailTimeoutTicks = 90;
 
     private sealed class PreFilterSlot
     {
@@ -146,13 +170,33 @@ internal sealed class InteropBridge
         public Bindings.Key ProfessionalismValKey;
         public Bindings.Key DeterminationValKey;
         public Bindings.Key InjuryPronenessValKey;
+        public Bindings.Key StartingAppsKey;
+        public Bindings.Key SubAppsKey;
+        public Bindings.Key EditorKey;
+        public Bindings.Key EditorPaSecListKey;
+        public Bindings.Key EditorAllSecListKey;
+        public Bindings.Key EditorWalkNodeKey;
+        public Bindings.Key EditorWalkSectionsKey;
+        public Bindings.Key EditorWalkFieldsKey;
+        public Bindings.Key EditorWalkSegSectionsKey;
+        public Bindings.Key EditorPaFieldKey;
+        public Bindings.Key EditorPaNameKey;
+        public Bindings.Key EditorPaValueKey;
         public readonly Dictionary<string, Bindings.Key> PropKeys = new();
 
         public bool Busy;
         public bool WaitingWriteFlush;
+        public int ExpectedWrittenPa;
+        public string ExpectedWrittenName = "";
+        public string PreWriteDiag = "";
         public Stage1Candidate? Candidate;
         public int TicksWaiting;
         public bool AnchorArrived;
+        public int PreviousEditorGuid;
+        public int CurrentEditorGuid;
+        public int EditorWalkDepth; // matched prefix length of [1, 0, 0, 2, 0] (0..5)
+        public bool EditorPaReady;
+        public bool EditorPaArrived;
         public int SettleTicks;
     }
 
@@ -182,6 +226,7 @@ internal sealed class InteropBridge
         public bool IsOnActiveLoan;
         public float EffectiveRating;
         public bool IsHumanClubRadarOnly;
+        public int BackfillRetries;
     }
 
     private Bindings? _bindings;
@@ -213,6 +258,17 @@ internal sealed class InteropBridge
     private int _radarTargetCursor;
     private bool _isRadarOnlyRefresh;
 
+    private readonly record struct BackfillEntry(int UniqueId, int NetDelta, int ExpectedOldPa, string Name);
+    private bool _isBackfillPass;
+    private string _activeBackfillPath = "";
+    private readonly Dictionary<int, BackfillEntry> _pendingBackfill = new();
+    private readonly HashSet<int> _backfillMatchedUids = new();
+    private int _backfillInitialTotal;
+    private int _backfillVerifiedOk;
+    private int _backfillVerifiedFail;
+    private int _backfillSkipped;
+    private int _backfillLoggedGlobal;
+
     private readonly PreFilterSlot[] _preSlots = new PreFilterSlot[PreFilterSlotCount];
     private readonly ClubSlot[] _clubSlots = new ClubSlot[ClubSlotCount];
     private readonly CompSlot[] _compSlots = new CompSlot[CompSlotCount];
@@ -235,7 +291,9 @@ internal sealed class InteropBridge
 
     // Player DB index cache (per session/save)
     private readonly List<int> _cachedPlayerDbIndices = new();
+    private readonly Dictionary<int, float> _cachedPosOffsets = new();
     private int _highWaterDbIndex;
+    private int _lastFullRescanCycle;
     private bool _hasPlayerCache;
     private int _cacheCursor;
 
@@ -263,6 +321,7 @@ internal sealed class InteropBridge
     private int _grownPlayers;
     private int _decayedPlayers;
     private int _consolePlayerLogsThisCycle;
+    private int _verifiedWritesLoggedThisCycle;
     private int _activeDivisionsCount;
     private int _inactiveDivisionsCount;
     private int _clubsFetchedCount;
@@ -368,6 +427,19 @@ internal sealed class InteropBridge
                 ("PlayerPotentialAbility", KnownProperties.PlayerPotentialAbility),
                 ("Minutes", KnownProperties.Minutes),
                 ("AbilityGoalkeeper", KnownProperties.AbilityGoalkeeper),
+                ("AbilityCentreBack", KnownProperties.AbilityCentreBack),
+                ("AbilityDefensiveMidfielder", KnownProperties.AbilityDefensiveMidfielder),
+                ("AbilityCentreMidfielder", KnownProperties.AbilityCentreMidfielder),
+                ("AbilityLeftBack", KnownProperties.AbilityLeftBack),
+                ("AbilityRightBack", KnownProperties.AbilityRightBack),
+                ("AbilityLeftWingBack", KnownProperties.AbilityLeftWingBack),
+                ("AbilityRightWingBack", KnownProperties.AbilityRightWingBack),
+                ("AbilityAttackingMidfielder", KnownProperties.AbilityAttackingMidfielder),
+                ("AbilityLeftMidfielder", KnownProperties.AbilityLeftMidfielder),
+                ("AbilityRightMidfielder", KnownProperties.AbilityRightMidfielder),
+                ("AbilityLeftWinger", KnownProperties.AbilityLeftWinger),
+                ("AbilityRightWinger", KnownProperties.AbilityRightWinger),
+                ("AbilityForward", KnownProperties.AbilityForward),
                 ("PositionCombinedString", KnownProperties.PositionCombinedString),
                 ("Determination", KnownProperties.Determination),
                 ("AttributeAmbition", KnownProperties.AttributeAmbition),
@@ -470,8 +542,10 @@ internal sealed class InteropBridge
                 _teamSlots[i] = tSlot;
             }
 
-            // 5. Criar 32 slots reutilizáveis para Fase 2b (Avaliação detalhada + escrita de PA)
-            for (int i = 0; i < DetailSlotCount; i++)
+            // 5. Criar 32 slots reutilizáveis para Fase 2b (Avaliação detalhada + escrita de PA via EditorFieldReference direto)
+            var dummyEditorFieldTv = TypedValue.Create(new EditorFieldReference());
+            int activeLimit = _isBackfillPass ? BackfillSlotConcurrency : DetailSlotCount;
+        for (int i = 0; i < DetailSlotCount; i++)
             {
                 var dSlot = new DetailSlot
                 {
@@ -501,6 +575,23 @@ internal sealed class InteropBridge
                 }
                 var detAttrKey = BindChildProperty(ref dSlot.PersonKey, "AttributeDetermination", owner);
                 dSlot.DeterminationValKey = BindChildProperty(ref detAttrKey, "PropertyValue", owner);
+                var seasonStatsKey = BindChildProperty(ref dSlot.PersonKey, "SeasonStats", owner);
+                var combinedRowKey = BindChildProperty(ref seasonStatsKey, "SeasonStatsCombinedRow", owner);
+                dSlot.StartingAppsKey = BindChildProperty(ref combinedRowKey, "StartingAppearances", owner);
+                dSlot.SubAppsKey = BindChildProperty(ref combinedRowKey, "SubAppearances", owner);
+                dSlot.EditorKey = BindChildProperty(ref dSlot.PersonKey, "Editor", owner);
+                dSlot.EditorPaSecListKey = BindChildProperty(ref dSlot.EditorKey, "PlayerAttributeSections", owner);
+                dSlot.EditorAllSecListKey = BindChildProperty(ref dSlot.EditorKey, "Sections", owner);
+
+                dSlot.EditorWalkNodeKey = SetChildNode(ref rootKey, $"FM27DP_EW_{i}", dummyEditorFieldTv);
+                dSlot.EditorWalkSectionsKey = BindChildProperty(ref dSlot.EditorWalkNodeKey, "Sections", owner);
+                dSlot.EditorWalkFieldsKey = BindChildProperty(ref dSlot.EditorWalkNodeKey, "Fields", owner);
+                dSlot.EditorWalkSegSectionsKey = BindChildProperty(ref dSlot.EditorWalkNodeKey, "SegmentedSections", owner);
+
+                dSlot.EditorPaFieldKey = SetChildNode(ref rootKey, $"FM27DP_EF{i}", dummyEditorFieldTv);
+                dSlot.EditorPaNameKey = BindChildProperty(ref dSlot.EditorPaFieldKey, "Name", owner);
+                dSlot.EditorPaValueKey = BindChildProperty(ref dSlot.EditorPaFieldKey, "PropertyValue", owner);
+                _keyListeners[dSlot.EditorPaValueKey.m_key] = _ => OnDetailSlotEditorPaReceived(captured);
                 var teamKey = BindChildProperty(ref dSlot.PersonKey, "Team", owner);
                 dSlot.TeamNameKey = BindChildProperty(ref teamKey, "Name", owner);
                 dSlot.TeamShortNameKey = BindChildProperty(ref teamKey, "ShortDisplayName", owner);
@@ -567,7 +658,9 @@ internal sealed class InteropBridge
         _isRadarOnlyRefresh = false;
         RefreshHumanClubInfo();
         _cachedPlayerDbIndices.Clear();
+        _cachedPosOffsets.Clear();
         _highWaterDbIndex = 0;
+        _lastFullRescanCycle = 0;
         _hasPlayerCache = false;
         _cacheCursor = 0;
 
@@ -575,6 +668,7 @@ internal sealed class InteropBridge
             if (_preSlots[i] != null) _preSlots[i].Busy = false;
         for (int i = 0; i < ClubSlotCount; i++)
             if (_clubSlots[i] != null) _clubSlots[i].Busy = false;
+        int activeLimit = _isBackfillPass ? BackfillSlotConcurrency : DetailSlotCount;
         for (int i = 0; i < DetailSlotCount; i++)
             if (_detailSlots[i] != null) { _detailSlots[i].Busy = false; _detailSlots[i].WaitingWriteFlush = false; }
 
@@ -670,6 +764,12 @@ internal sealed class InteropBridge
             _currentSaveName = !string.IsNullOrEmpty(createdSuffix) ? $"save_{createdSuffix}" : "career";
 
         _state.LoadForSave(_currentSaveName);
+        if (_state.LoadPlayerCache(_cachedPlayerDbIndices, _cachedPosOffsets, out _highWaterDbIndex, out _lastFullRescanCycle))
+        {
+            _hasPlayerCache = true;
+            if (_lastFullRescanCycle == 0)
+                _lastFullRescanCycle = _state.EvaluationCycleCount;
+        }
         RefreshHumanClubInfo();
         Plugin.ReportStore.LoadForSave(_state.SaveKey);
 
@@ -682,10 +782,93 @@ internal sealed class InteropBridge
             {
                 _state.LastEvaluationTotalDays = _currentTotalDays;
                 _state.Save();
+            _state.SavePlayerCache(_cachedPlayerDbIndices, _cachedPosOffsets, _highWaterDbIndex, _lastFullRescanCycle);
             }
         }
 
         Plugin.Log.LogInfo($"[DynamicPotential] Save '{_state.SaveKey}' initialized | Date={_currentDateStr} | EstimatedPlayers={_estimatedPlayerCount} | LastEvalDay={_state.LastEvaluationTotalDays} | Cycles={_state.EvaluationCycleCount} | HumanClub='{_humanClubName}' (DbIdx={_humanClubDbIndex}) | Staff='{_assistantManagerName}'");
+        string bfPath = _state.GetBackfillFilePath();
+        if (File.Exists(bfPath))
+        {
+            Plugin.Log.LogInfo($"[DynamicPotential:Backfill] Pending backfill file detected ('{Path.GetFileName(bfPath)}'). Open F9 -> Reports and click 'Apply Backfill' once the game has settled.");
+        }
+    }
+
+    public bool HasPendingBackfill => _slotsInitialized && _currentTotalDays >= 0 && !_isBackfillPass && File.Exists(_state.GetBackfillFilePath());
+    public bool IsBackfillRunning => _isBackfillPass;
+    public string BackfillProgressLabel => _isBackfillPass
+        ? (_phase == ScanPhase.Stage1PreFilter ? "Backfill: Scanning..." : $"Backfill: {_backfillVerifiedOk}/{Math.Max(1, _backfillInitialTotal)}")
+        : "Apply Backfill";
+
+    public bool RequestBackfill()
+    {
+        if (!_slotsInitialized || _currentTotalDays < 0 || _phase != ScanPhase.Idle)
+            return false;
+        TryStartBackfillIfPresent();
+        return _isBackfillPass;
+    }
+
+    private void TryStartBackfillIfPresent()
+    {
+        if (_phase != ScanPhase.Idle)
+            return;
+
+        string path = _state.GetBackfillFilePath();
+        if (!File.Exists(path))
+            return;
+
+        _pendingBackfill.Clear();
+        _backfillMatchedUids.Clear();
+
+        try
+        {
+            foreach (var rawLine in File.ReadAllLines(path, Encoding.UTF8))
+            {
+                var line = rawLine.Trim();
+                if (string.IsNullOrEmpty(line) || line.StartsWith('#'))
+                    continue;
+                var parts = line.Split('\t');
+                if (parts.Length < 2)
+                    continue;
+                if (!int.TryParse(parts[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out int uid) || uid == 0)
+                    continue;
+                if (!int.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out int netDelta) || netDelta == 0)
+                    continue;
+                int oldPa = parts.Length >= 3 && int.TryParse(parts[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out int p) ? p : 0;
+                string name = parts.Length >= 4 ? parts[3].Trim() : "";
+                _pendingBackfill[uid] = new BackfillEntry(uid, netDelta, oldPa, name);
+            }
+        }
+        catch (Exception ex)
+        {
+            Plugin.Log.LogWarning($"[DynamicPotential:Backfill] Failed to read '{path}': {ex.Message}");
+            return;
+        }
+
+        if (_pendingBackfill.Count == 0)
+            return;
+
+        _isBackfillPass = true;
+        _isRadarOnlyRefresh = false;
+        _activeBackfillPath = path;
+        _backfillInitialTotal = _pendingBackfill.Count;
+        _backfillVerifiedOk = 0;
+        _backfillVerifiedFail = 0;
+        _backfillSkipped = 0;
+        _backfillLoggedGlobal = 0;
+        _scannedPersons = 0;
+        _cacheCursor = 0;
+        _nextScanDbIndex = _hasPlayerCache ? _highWaterDbIndex + 1 : 0;
+        _consecutiveNullPersons = 0;
+        _stage1Records.Clear();
+        _candidateQueue.Clear();
+        for (int i = 0; i < PreFilterSlotCount; i++)
+            _preSlots[i].Busy = false;
+
+        _cycleStopwatch.Restart();
+        _stageStopwatch.Restart();
+        _phase = ScanPhase.Stage1PreFilter;
+        Plugin.Log.LogInfo($"[DynamicPotential:Backfill] Found '{Path.GetFileName(path)}' with {_pendingBackfill.Count} player(s). Starting one-shot verified PA backfill...");
     }
 
     private void RefreshHumanClubInfo()
@@ -727,6 +910,7 @@ internal sealed class InteropBridge
         {
             _state.LastEvaluationTotalDays = totalDays;
             _state.Save();
+            _state.SavePlayerCache(_cachedPlayerDbIndices, _cachedPosOffsets, _highWaterDbIndex, _lastFullRescanCycle);
         }
 
         int elapsed = totalDays - _state.LastEvaluationTotalDays;
@@ -769,6 +953,17 @@ internal sealed class InteropBridge
 
         _phase = ScanPhase.Stage1PreFilter;
         _cacheCursor = 0;
+        if (_hasPlayerCache && (_state.EvaluationCycleCount - _lastFullRescanCycle) >= 6)
+        {
+            _hasPlayerCache = false;
+            _cachedPlayerDbIndices.Clear();
+            _highWaterDbIndex = 0;
+            _lastFullRescanCycle = _state.EvaluationCycleCount;
+        }
+        else if (!_hasPlayerCache && _lastFullRescanCycle == 0)
+        {
+            _lastFullRescanCycle = _state.EvaluationCycleCount;
+        }
         _nextScanDbIndex = _hasPlayerCache ? _highWaterDbIndex + 1 : 0;
         _consecutiveNullPersons = 0;
 
@@ -791,6 +986,7 @@ internal sealed class InteropBridge
         _grownPlayers = 0;
         _decayedPlayers = 0;
         _consolePlayerLogsThisCycle = 0;
+        _verifiedWritesLoggedThisCycle = 0;
         _activeDivisionsCount = 0;
         _inactiveDivisionsCount = 0;
         _clubsFetchedCount = 0;
@@ -806,6 +1002,7 @@ internal sealed class InteropBridge
             _compSlots[i].Busy = false;
         for (int i = 0; i < TeamSlotCount; i++)
             _teamSlots[i].Busy = false;
+        int activeLimit = _isBackfillPass ? BackfillSlotConcurrency : DetailSlotCount;
         for (int i = 0; i < DetailSlotCount; i++)
         {
             _detailSlots[i].Busy = false;
@@ -887,6 +1084,28 @@ internal sealed class InteropBridge
 
         if (busyCount == 0)
         {
+            if (_isBackfillPass)
+            {
+                _candidateQueue.Clear();
+                foreach (var r in _stage1Records)
+                {
+                    _candidateQueue.Enqueue(new Stage1Candidate
+                    {
+                        Record = r,
+                        IsActiveLeague = true
+                    });
+                }
+                int activeLimit = _isBackfillPass ? BackfillSlotConcurrency : DetailSlotCount;
+        for (int i = 0; i < DetailSlotCount; i++)
+                {
+                    _detailSlots[i].Busy = false;
+                    _detailSlots[i].WaitingWriteFlush = false;
+                }
+                Plugin.Log.LogInfo($"[DynamicPotential:Backfill] Stage 1 matched {_stage1Records.Count}/{_pendingBackfill.Count} players in {_stageStopwatch.Elapsed.TotalSeconds:F2}s. Applying verified PA updates...");
+                _phase = ScanPhase.Stage2bEvaluatePlayers;
+                return;
+            }
+
             if (_isRadarOnlyRefresh)
             {
                 _candidateQueue.Clear();
@@ -928,7 +1147,8 @@ internal sealed class InteropBridge
                     _compSlots[i].Busy = false;
                 for (int i = 0; i < TeamSlotCount; i++)
                     _teamSlots[i].Busy = false;
-                for (int i = 0; i < DetailSlotCount; i++)
+                int activeLimit = _isBackfillPass ? BackfillSlotConcurrency : DetailSlotCount;
+        for (int i = 0; i < DetailSlotCount; i++)
                 {
                     _detailSlots[i].Busy = false;
                     _detailSlots[i].WaitingWriteFlush = false;
@@ -955,6 +1175,12 @@ internal sealed class InteropBridge
 
     private bool TryDequeueNextStage1DbIndex(int minIndexBeforeStop, int maxHardIndex, out int dbIdx)
     {
+        if (_isBackfillPass && _backfillMatchedUids.Count >= _pendingBackfill.Count)
+        {
+            dbIdx = -1;
+            return false;
+        }
+
         if (_isRadarOnlyRefresh && _radarTargetDbIndices.Count > 0)
         {
             if (_radarTargetCursor < _radarTargetDbIndices.Count)
@@ -1004,6 +1230,22 @@ internal sealed class InteropBridge
         _consecutiveNullPersons = 0;
         if (!isPlayer)
             return;
+
+        if (_isBackfillPass)
+        {
+            if (uid != 0 && _pendingBackfill.ContainsKey(uid) && _backfillMatchedUids.Add(uid))
+            {
+                _uidToDbIndex[uid] = slot.DbIndex;
+                _stage1Records.Add(new Stage1Record
+                {
+                    DbIndex = slot.DbIndex,
+                    UniqueId = uid,
+                    ClubIndex = ReadDbRecordIndex(_bindings.Get(ref slot.ClubKey)),
+                    LoanClubIndex = ReadDbRecordIndex(_bindings.Get(ref slot.LoanClubKey))
+                });
+            }
+            return;
+        }
 
         int age = ReadInt(_bindings.Get(ref slot.AgeKey));
         if (slot.DbIndex > _highWaterDbIndex)
@@ -1124,7 +1366,12 @@ internal sealed class InteropBridge
         _pendingDivisionIndices.Clear();
         _pendingTeamIndices.Clear();
 
-        float minStep2Rtg = _cfg.EnableWorkloadBonus.Value ? Math.Min(7.05f, _cfg.IronmanMinRating.Value) : 7.05f;
+        float minStep2Rtg = _cfg.EnablePositionRatingOffsets.Value
+            ? Math.Min(_cfg.RawMinRatingFloor.Value, _cfg.IronmanMinRating.Value)
+            : (_cfg.EnableWorkloadBonus.Value ? Math.Min(7.05f, _cfg.IronmanMinRating.Value) : 7.05f);
+        float minStep2AdjRtg = _cfg.EnableWorkloadBonus.Value
+            ? Math.Min(_cfg.MinRatingNearCeiling.Value, _cfg.IronmanMinRating.Value)
+            : _cfg.MinRatingNearCeiling.Value;
 
         foreach (var r in _stage1Records)
         {
@@ -1143,8 +1390,14 @@ internal sealed class InteropBridge
             }
             else
             {
-                int estMinutes = (r.ClubApps + r.LoanApps) * 75;
-                bool growthCandidate = estMinutes >= 225 && effRtg >= minStep2Rtg;
+                int effectiveApps = r.LoanClubIndex >= 0 ? Math.Max(r.ClubApps, r.LoanApps) : (r.ClubApps + r.LoanApps);
+                int estMinutes = effectiveApps * 75;
+                bool passesPosRtgFilter = effRtg >= minStep2Rtg;
+                if (passesPosRtgFilter && _cfg.EnablePositionRatingOffsets.Value && _cachedPosOffsets.TryGetValue(r.DbIndex, out float cachedOff))
+                {
+                    passesPosRtgFilter = effRtg >= _cfg.RawMinRatingFloor.Value && (effRtg + cachedOff) >= minStep2AdjRtg;
+                }
+                bool growthCandidate = estMinutes >= 225 && passesPosRtgFilter;
                 bool injuryCandidate = r.DaysMissed >= _cfg.SevereInjuryDays.Value;
                 bool semiAnnualCandidate = isInactivityWindow &&
                                            r.Age >= _cfg.MinAgeForInactivityDecay.Value &&
@@ -1478,10 +1731,159 @@ internal sealed class InteropBridge
         dSlot.AnchorArrived = true;
     }
 
+    private static readonly int[] TargetPpabPath = { 1, 0, 0, 2, 0 };
+    private const uint EditorGuidPairId = 0x47756964u; // 'Guid'
+
+    private void OnDetailSlotEditorPaReceived(int slotIdx)
+    {
+        var dSlot = _detailSlots[slotIdx];
+        if (!dSlot.Busy || dSlot.WaitingWriteFlush || !dSlot.EditorPaReady) return;
+        dSlot.EditorPaArrived = true;
+    }
+
+    private void StepEditorPaWalker(DetailSlot dSlot)
+    {
+        if (dSlot.EditorPaReady || _bindings == null)
+            return;
+
+        if (dSlot.CurrentEditorGuid == 0)
+        {
+            var edTv = _bindings.Get(ref dSlot.EditorKey);
+            if (edTv == null || edTv.IsNull) return;
+            if (!edTv.TryGet<EditorReference>(out var edRef) || edRef?.m_id == null) return;
+            int guid = GetPairValue(edRef.m_id, EditorGuidPairId);
+            if (guid == 0) return;
+            if (guid == dSlot.PreviousEditorGuid && dSlot.TicksWaiting < 3) return;
+            dSlot.CurrentEditorGuid = guid;
+        }
+
+        TypedValue? bestTv = null;
+        int bestDepth = dSlot.EditorWalkDepth;
+
+        if (dSlot.EditorWalkDepth == 0)
+        {
+            ScanListForPpabPrefix(_bindings.Get(ref dSlot.EditorPaSecListKey), dSlot.CurrentEditorGuid, ref bestDepth, ref bestTv);
+            if (bestTv == null)
+                ScanListForPpabPrefix(_bindings.Get(ref dSlot.EditorAllSecListKey), dSlot.CurrentEditorGuid, ref bestDepth, ref bestTv);
+        }
+        else
+        {
+            ScanListForPpabPrefix(_bindings.Get(ref dSlot.EditorWalkSectionsKey), dSlot.CurrentEditorGuid, ref bestDepth, ref bestTv);
+            ScanListForPpabPrefix(_bindings.Get(ref dSlot.EditorWalkFieldsKey), dSlot.CurrentEditorGuid, ref bestDepth, ref bestTv);
+            ScanListForPpabPrefix(_bindings.Get(ref dSlot.EditorWalkSegSectionsKey), dSlot.CurrentEditorGuid, ref bestDepth, ref bestTv);
+        }
+
+        if (bestTv == null || bestDepth <= dSlot.EditorWalkDepth)
+            return;
+
+        dSlot.EditorWalkDepth = bestDepth;
+        if (bestDepth >= TargetPpabPath.Length)
+        {
+            dSlot.EditorPaReady = true;
+            dSlot.EditorPaArrived = false;
+            _bindings.Set(ref dSlot.EditorPaFieldKey, bestTv, Bindings.SetFlags.ForceUpdateValue);
+        }
+        else
+        {
+            _bindings.Set(ref dSlot.EditorWalkNodeKey, bestTv, Bindings.SetFlags.ForceUpdateValue);
+        }
+    }
+
+    private static void ScanListForPpabPrefix(TypedValue? listTv, int expectedGuid, ref int bestDepth, ref TypedValue? bestTv)
+    {
+        if (listTv == null || listTv.IsNull) return;
+        if (!listTv.TryGet<Il2CppSystem.Collections.Generic.List<TypedValue>>(out var list) || list == null) return;
+        for (int i = 0; i < list.Count; i++)
+        {
+            var elem = list[i];
+            if (elem == null || elem.IsNull) continue;
+            if (!elem.TryGet<EditorFieldReference>(out var efr) || efr?.m_id == null) continue;
+            if (GetPairValue(efr.m_id, EditorGuidPairId) != expectedGuid) continue;
+            int depth = MatchPpabPrefixDepth(efr.m_id);
+            if (depth > bestDepth)
+            {
+                bestDepth = depth;
+                bestTv = elem;
+            }
+        }
+    }
+
+    private static int MatchPpabPrefixDepth(Il2CppSystem.Collections.Generic.List<InteropReference.Pair> pairs)
+    {
+        // Check contiguous integer keys 0, 1, 2, ... against TargetPpabPath = [1, 0, 0, 2, 0]
+        int matched = 0;
+        for (int k = 0; k < TargetPpabPath.Length; k++)
+        {
+            int val = -999999;
+            bool found = false;
+            for (int i = 0; i < pairs.Count; i++)
+            {
+                if (pairs[i].m_id == (uint)k)
+                {
+                    val = pairs[i].m_value;
+                    found = true;
+                    break;
+                }
+            }
+            if (!found) break;
+            if (val != TargetPpabPath[k]) return -1;
+            matched = k + 1;
+        }
+        return matched;
+    }
+
+    private static int GetPairValue(Il2CppSystem.Collections.Generic.List<InteropReference.Pair> pairs, uint keyId)
+    {
+        for (int i = 0; i < pairs.Count; i++)
+        {
+            if (pairs[i].m_id == keyId)
+                return pairs[i].m_value;
+        }
+        return 0;
+    }
+
+    private static string DescribeListPaths(TypedValue? listTv)
+    {
+        if (listTv == null || listTv.IsNull) return "null";
+        if (!listTv.TryGet<Il2CppSystem.Collections.Generic.List<TypedValue>>(out var list) || list == null) return "?";
+        var sb = new StringBuilder();
+        sb.Append(list.Count).Append(':');
+        int limit = Math.Min(list.Count, 8);
+        for (int i = 0; i < limit; i++)
+        {
+            if (i > 0) sb.Append(';');
+            var el = list[i];
+            if (el != null && !el.IsNull && el.TryGet<EditorFieldReference>(out var efr) && efr?.m_id != null)
+            {
+                sb.Append('[');
+                bool first = true;
+                for (uint k = 0; k < 6; k++)
+                {
+                    bool found = false;
+                    int v = 0;
+                    for (int j = 0; j < efr.m_id.Count; j++)
+                    {
+                        if (efr.m_id[j].m_id == k) { v = efr.m_id[j].m_value; found = true; break; }
+                    }
+                    if (!found) break;
+                    if (!first) sb.Append(',');
+                    sb.Append(v);
+                    first = false;
+                }
+                sb.Append(']');
+            }
+            else sb.Append('?');
+        }
+        return sb.ToString();
+    }
+
     private void TickStage2bDetailedEvaluation()
     {
         int busyCount = 0;
 
+        int activeLimit = _isBackfillPass
+            ? BackfillSlotConcurrency
+            : (_isRadarOnlyRefresh ? DetailSlotCount : NormalEvalSlotConcurrency);
         for (int i = 0; i < DetailSlotCount; i++)
         {
             var dSlot = _detailSlots[i];
@@ -1490,22 +1892,74 @@ internal sealed class InteropBridge
                 if (dSlot.WaitingWriteFlush)
                 {
                     dSlot.TicksWaiting++;
-                    if (dSlot.TicksWaiting < 2)
+                    int personPa = dSlot.PropKeys.TryGetValue("PlayerPotentialAbility", out var pKey)
+                        ? ReadInt(_bindings!.Get(ref pKey))
+                        : -1;
+                    bool confirmed = personPa == dSlot.ExpectedWrittenPa;
+                    if (!confirmed && dSlot.TicksWaiting < 15)
                     {
                         busyCount++;
                         continue;
                     }
+
+                    if (_isBackfillPass)
+                    {
+                        int editorPa = ReadInt(_bindings!.Get(ref dSlot.EditorPaValueKey));
+                        if (confirmed)
+                        {
+                            _backfillVerifiedOk++;
+                            if (dSlot.Candidate != null)
+                                _pendingBackfill.Remove(dSlot.Candidate.Record.UniqueId);
+                            bool isClub = dSlot.Candidate != null && TryMatchHumanClubRelation(dSlot.Candidate.Record, out _);
+                            if (isClub)
+                            {
+                                Plugin.Log.LogInfo($"[DynamicPotential:Backfill:Club] Verified PA: {dSlot.ExpectedWrittenName} -> {personPa}");
+                            }
+                            else if (_backfillLoggedGlobal < 5)
+                            {
+                                _backfillLoggedGlobal++;
+                                Plugin.Log.LogInfo($"[DynamicPotential:Backfill:Verify] Native PA write confirmed: {dSlot.ExpectedWrittenName} -> {personPa}");
+                            }
+                        }
+                        else
+                        {
+                            _backfillVerifiedFail++;
+                            if (_backfillVerifiedFail <= 5)
+                            {
+                                var postTv = _bindings!.Get(ref dSlot.EditorPaValueKey);
+                                Plugin.Log.LogWarning($"[DynamicPotential:Backfill:Verify] Mismatch for {dSlot.ExpectedWrittenName}: expected={dSlot.ExpectedWrittenPa}, PersonPA={personPa}, EditorPA={editorPa} (post={DescribeTypedValue(postTv)}), {dSlot.PreWriteDiag}");
+                            }
+                            if (_backfillVerifiedFail >= 10 && _backfillVerifiedOk == 0 && _candidateQueue.Count > 0)
+                            {
+                                Plugin.Log.LogWarning("[DynamicPotential:Backfill] First 10 writes failed verification — aborting early and preserving backfill file.");
+                                _candidateQueue.Clear();
+                            }
+                        }
+                    }
+                    else if (_verifiedWritesLoggedThisCycle < 3 && dSlot.ExpectedWrittenPa > 0)
+                    {
+                        _verifiedWritesLoggedThisCycle++;
+                        int editorPa = ReadInt(_bindings!.Get(ref dSlot.EditorPaValueKey));
+                        if (confirmed)
+                            Plugin.Log.LogInfo($"[DynamicPotential:Verify] Native PA write confirmed: {dSlot.ExpectedWrittenName} -> {personPa}");
+                        else
+                            Plugin.Log.LogWarning($"[DynamicPotential:Verify] PA write mismatch for {dSlot.ExpectedWrittenName}: expected={dSlot.ExpectedWrittenPa}, PersonPA={personPa}, EditorPA={editorPa}");
+                    }
+
                     dSlot.WaitingWriteFlush = false;
                     dSlot.Busy = false;
                 }
                 else
                 {
                     dSlot.TicksWaiting++;
+                    bool needEditor = !_isRadarOnlyRefresh && (dSlot.Candidate == null || !dSlot.Candidate.IsHumanClubRadarOnly);
+                    if (needEditor && !dSlot.EditorPaReady)
+                        StepEditorPaWalker(dSlot);
                     bool ready;
-                    if (dSlot.AnchorArrived)
+                    if (dSlot.AnchorArrived && (!needEditor || (dSlot.EditorPaReady && dSlot.EditorPaArrived)))
                     {
                         dSlot.SettleTicks++;
-                        ready = dSlot.SettleTicks >= 2;
+                        ready = dSlot.SettleTicks >= 1;
                     }
                     else
                     {
@@ -1518,7 +1972,7 @@ internal sealed class InteropBridge
                         continue;
                     }
 
-                    bool wrotePa = EvaluateAndApplyDetailSlot(dSlot);
+                    bool wrotePa = _isBackfillPass ? ApplyBackfillDetailSlot(dSlot) : EvaluateAndApplyDetailSlot(dSlot);
                     if (wrotePa)
                     {
                         dSlot.WaitingWriteFlush = true;
@@ -1531,7 +1985,7 @@ internal sealed class InteropBridge
                 }
             }
 
-            if (_candidateQueue.Count > 0)
+            if (i < activeLimit && _candidateQueue.Count > 0)
             {
                 var cand = _candidateQueue.Dequeue();
                 dSlot.Candidate = cand;
@@ -1539,6 +1993,11 @@ internal sealed class InteropBridge
                 dSlot.WaitingWriteFlush = false;
                 dSlot.TicksWaiting = 0;
                 dSlot.AnchorArrived = false;
+                dSlot.PreviousEditorGuid = dSlot.CurrentEditorGuid;
+                dSlot.CurrentEditorGuid = 0;
+                dSlot.EditorWalkDepth = 0;
+                dSlot.EditorPaReady = false;
+                dSlot.EditorPaArrived = false;
                 dSlot.SettleTicks = 0;
 
                 _bindings!.Set(ref dSlot.PersonKey, TypedValue.Create(new PersonReference(cand.Record.DbIndex)), Bindings.SetFlags.ForceUpdateValue);
@@ -1550,6 +2009,12 @@ internal sealed class InteropBridge
         {
             _phase = ScanPhase.Idle;
             _cycleStopwatch.Stop();
+
+            if (_isBackfillPass)
+            {
+                FinishBackfillPass();
+                return;
+            }
 
             if (_isRadarOnlyRefresh)
             {
@@ -1564,6 +2029,7 @@ internal sealed class InteropBridge
             }
 
             _state.Save();
+            _state.SavePlayerCache(_cachedPlayerDbIndices, _cachedPosOffsets, _highWaterDbIndex, _lastFullRescanCycle);
 
             if (_cfg.EnableStaffReports.Value)
             {
@@ -1667,6 +2133,142 @@ internal sealed class InteropBridge
         }
     }
 
+    private bool ApplyBackfillDetailSlot(DetailSlot dSlot)
+    {
+        var cand = dSlot.Candidate;
+        if (cand == null || !_pendingBackfill.TryGetValue(cand.Record.UniqueId, out var bf))
+            return false;
+
+        int ca = dSlot.PropKeys.TryGetValue("PlayerCurrentAbility", out var caKey) ? ReadInt(_bindings!.Get(ref caKey)) : 0;
+        int pa = dSlot.PropKeys.TryGetValue("PlayerPotentialAbility", out var paKey) ? ReadInt(_bindings!.Get(ref paKey)) : 0;
+        string name = dSlot.PropKeys.TryGetValue("Name", out var nmKey)
+            ? CleanPersonName(ReadString(_bindings!.Get(ref nmKey)), cand.Record.DbIndex)
+            : bf.Name;
+
+        if (pa <= 0)
+        {
+            _backfillSkipped++;
+            _pendingBackfill.Remove(cand.Record.UniqueId);
+            return false;
+        }
+
+        int targetPa = Math.Clamp(pa + bf.NetDelta, Math.Max(1, ca), 200);
+        if (targetPa == pa)
+        {
+            _backfillSkipped++;
+            _pendingBackfill.Remove(cand.Record.UniqueId);
+            return false;
+        }
+
+        if (!dSlot.EditorPaReady || !dSlot.EditorPaArrived)
+        {
+            if (cand.BackfillRetries < 2)
+            {
+                cand.BackfillRetries++;
+                _candidateQueue.Enqueue(cand);
+                return false;
+            }
+            _backfillVerifiedFail++;
+            if (_backfillVerifiedFail <= 5)
+            {
+                Plugin.Log.LogWarning($"[DynamicPotential:Backfill:Verify] Editor field timed out for {name} ({pa} -> {targetPa}): depth={dSlot.EditorWalkDepth}, ready={dSlot.EditorPaReady}, edArr={dSlot.EditorPaArrived}, ticks={dSlot.TicksWaiting}");
+            }
+            return false;
+        }
+
+        var editorValKey = dSlot.EditorPaValueKey;
+        var nmTv = _bindings!.Get(ref dSlot.EditorPaNameKey);
+        var preTv = _bindings.Get(ref editorValKey);
+        string extraDiag = "";
+        if (dSlot == _detailSlots[0])
+        {
+            extraDiag = $", guid={dSlot.CurrentEditorGuid}, paSec={DescribeListPaths(_bindings.Get(ref dSlot.EditorPaSecListKey))}, wSec={DescribeListPaths(_bindings.Get(ref dSlot.EditorWalkSectionsKey))}, wFld={DescribeListPaths(_bindings.Get(ref dSlot.EditorWalkFieldsKey))}, wSeg={DescribeListPaths(_bindings.Get(ref dSlot.EditorWalkSegSectionsKey))}";
+        }
+        dSlot.PreWriteDiag = $"depth={dSlot.EditorWalkDepth}, ready={dSlot.EditorPaReady}, edArr={dSlot.EditorPaArrived}, ticks={dSlot.TicksWaiting}, fldName='{ReadString(nmTv)}', pre={DescribeTypedValue(preTv)}{extraDiag}";
+        _bindings.Set(ref editorValKey, TypedValue.Create(targetPa), Bindings.SetFlags.UpdateHandler);
+        dSlot.ExpectedWrittenPa = targetPa;
+        dSlot.ExpectedWrittenName = $"{name} ({pa} -> {targetPa}, {bf.NetDelta:+0;-0})";
+        return true;
+    }
+
+    private static string FormatListCount(TypedValue? tv)
+    {
+        if (tv == null || tv.IsNull) return "null";
+        try
+        {
+            if (tv.TryGet<Il2CppSystem.Collections.Generic.List<TypedValue>>(out var list) && list != null)
+                return list.Count.ToString(CultureInfo.InvariantCulture);
+        }
+        catch { }
+        return "?";
+    }
+
+    private static string DescribeTypedValue(TypedValue? tv)
+    {
+        if (tv == null) return "null";
+        if (tv.IsNull) return $"Null({tv.DataType?.Name ?? "?"})";
+        string dt = tv.DataType?.Name ?? "?";
+        string s;
+        try { s = tv.AsString() ?? ""; } catch { s = "?"; }
+        if (s.Length > 80) s = s.Substring(0, 80) + "...";
+        return $"{dt}:'{s}'";
+    }
+
+    private void FinishBackfillPass()
+    {
+        _isBackfillPass = false;
+        int notFound = Math.Max(0, _pendingBackfill.Count - _backfillMatchedUids.Count);
+        string path = _activeBackfillPath;
+        _activeBackfillPath = "";
+
+        if (_backfillVerifiedOk > 0 && _backfillVerifiedFail == 0 && _pendingBackfill.Count == 0)
+        {
+            try
+            {
+                if (!string.IsNullOrEmpty(path) && File.Exists(path))
+                {
+                    string donePath = path + ".done";
+                    if (File.Exists(donePath))
+                        File.Delete(donePath);
+                    File.Move(path, donePath);
+                }
+            }
+            catch (Exception ex)
+            {
+                Plugin.Log.LogWarning($"[DynamicPotential:Backfill] Applied successfully, but failed to rename '{path}' to .done: {ex.Message}");
+            }
+
+            Plugin.Log.LogInfo($"[DynamicPotential:Backfill] Completed in {_cycleStopwatch.Elapsed.TotalSeconds:F2}s: verified={_backfillVerifiedOk}, skipped={_backfillSkipped}, failed=0, notFound={notFound}. Marked .backfill.tsv.done — remember to SAVE your game in FM 27!");
+        }
+        else if (_backfillVerifiedOk > 0)
+        {
+            // Partial success: rewrite backfill file with only remaining unapplied entries so retry never double-applies!
+            try
+            {
+                if (!string.IsNullOrEmpty(path))
+                {
+                    var sb = new StringBuilder();
+                    sb.AppendLine("# UniqueId\tNetDelta\tOldPA\tName");
+                    foreach (var rem in _pendingBackfill.Values)
+                        sb.AppendLine($"{rem.UniqueId}\t{rem.NetDelta}\t{rem.ExpectedOldPa}\t{rem.Name}");
+                    File.WriteAllText(path, sb.ToString(), Encoding.UTF8);
+                }
+            }
+            catch (Exception ex)
+            {
+                Plugin.Log.LogWarning($"[DynamicPotential:Backfill] Failed to update residual backfill file '{path}': {ex.Message}");
+            }
+            Plugin.Log.LogWarning($"[DynamicPotential:Backfill] Partial completion in {_cycleStopwatch.Elapsed.TotalSeconds:F2}s: verified={_backfillVerifiedOk}, skipped={_backfillSkipped}, failed={_backfillVerifiedFail}, remaining={_pendingBackfill.Count}. Click 'Apply Backfill' again to finish the rest (and SAVE when done).");
+        }
+        else
+        {
+            Plugin.Log.LogWarning($"[DynamicPotential:Backfill] Finished with 0 verified writes (skipped={_backfillSkipped}, failed={_backfillVerifiedFail}, notFound={notFound}). Kept '{Path.GetFileName(path)}' intact for retry.");
+        }
+
+        _pendingBackfill.Clear();
+        _backfillMatchedUids.Clear();
+    }
+
     private bool EvaluateAndApplyDetailSlot(DetailSlot dSlot)
     {
         var cand = dSlot.Candidate;
@@ -1691,15 +2293,48 @@ internal sealed class InteropBridge
             return v is >= 1 and <= 20 ? v : 0;
         }
 
-        int rawMinutes = ReadInt(GetProp("Minutes"));
-        int totalApps = r.ClubApps + r.LoanApps;
-        int seasonMinutes = rawMinutes > 0
-            ? Math.Max(rawMinutes, r.LoanApps * 70)
-            : totalApps * 75;
+        int rawMinutes = ReadFormattedInt(GetProp("Minutes"));
+        int starts = Math.Max(0, ReadInt(_bindings!.Get(ref dSlot.StartingAppsKey)));
+        int subs = Math.Max(0, ReadInt(_bindings!.Get(ref dSlot.SubAppsKey)));
+        int seasonMinutes;
+        if (rawMinutes is >= 1 and <= 6500)
+        {
+            seasonMinutes = rawMinutes;
+        }
+        else if ((starts + subs) > 0)
+        {
+            seasonMinutes = starts * 82 + subs * 22;
+        }
+        else
+        {
+            int effectiveApps = r.LoanClubIndex >= 0 ? Math.Max(r.ClubApps, r.LoanApps) : (r.ClubApps + r.LoanApps);
+            seasonMinutes = effectiveApps * 70;
+        }
 
         int gkAbility = ReadInt(GetProp("AbilityGoalkeeper"));
         string posStr = CleanPersonName(ReadString(GetProp("PositionCombinedString")), 0);
         if (posStr.StartsWith("Player#", StringComparison.Ordinal)) posStr = "";
+        bool isGk = gkAbility >= 15 ||
+                    posStr.Contains("GK", StringComparison.OrdinalIgnoreCase) ||
+                    posStr.Contains("GR", StringComparison.OrdinalIgnoreCase);
+        float posRatingOffset = ComputePositionRatingOffset(
+            gkAbility,
+            ReadInt(GetProp("AbilityCentreBack")),
+            ReadInt(GetProp("AbilityDefensiveMidfielder")),
+            ReadInt(GetProp("AbilityCentreMidfielder")),
+            ReadInt(GetProp("AbilityLeftBack")),
+            ReadInt(GetProp("AbilityRightBack")),
+            ReadInt(GetProp("AbilityLeftWingBack")),
+            ReadInt(GetProp("AbilityRightWingBack")),
+            ReadInt(GetProp("AbilityAttackingMidfielder")),
+            ReadInt(GetProp("AbilityLeftMidfielder")),
+            ReadInt(GetProp("AbilityRightMidfielder")),
+            ReadInt(GetProp("AbilityLeftWinger")),
+            ReadInt(GetProp("AbilityRightWinger")),
+            ReadInt(GetProp("AbilityForward")),
+            isGk);
+        if (_cfg.EnablePositionRatingOffsets.Value)
+            _cachedPosOffsets[r.DbIndex] = posRatingOffset;
         string teamName = "";
         if (r.TeamIndex >= 0 && _teamNameCache.TryGetValue(r.TeamIndex, out var cachedTeamName))
             teamName = cachedTeamName;
@@ -1734,9 +2369,8 @@ internal sealed class InteropBridge
             Name = CleanPersonName(ReadString(GetProp("Name")), r.DbIndex),
             Age = r.Age,
             IsRetired = ReadBool(GetProp("IsRetired")),
-            IsGoalkeeper = gkAbility >= 15 ||
-                           posStr.Contains("GK", StringComparison.OrdinalIgnoreCase) ||
-                           posStr.Contains("GR", StringComparison.OrdinalIgnoreCase),
+            IsGoalkeeper = isGk,
+            PositionRatingOffset = posRatingOffset,
             IsActiveLeague = cand.IsActiveLeague,
             IsOnActiveLoan = cand.IsOnActiveLoan,
             CA = ReadInt(GetProp("PlayerCurrentAbility")),
@@ -1765,9 +2399,12 @@ internal sealed class InteropBridge
             hist = _state.GetOrCreate(r.UniqueId, snap.SeasonMinutes);
             var decision = DynamicPotentialEvaluator.Evaluate(in snap, hist, _cfg, _rng);
 
-            if (decision.Delta != 0 && dSlot.PropKeys.TryGetValue("PlayerPotentialAbility", out var paKey))
+            if (decision.Delta != 0 && dSlot.EditorPaReady && dSlot.EditorPaArrived)
             {
-                _bindings!.Set(ref paKey, TypedValue.Create(decision.NewPA), Bindings.SetFlags.UpdateHandler);
+                var editorValKey = dSlot.EditorPaValueKey;
+                _bindings!.Set(ref editorValKey, TypedValue.Create(decision.NewPA), Bindings.SetFlags.UpdateHandler);
+                dSlot.ExpectedWrittenPa = decision.NewPA;
+                dSlot.ExpectedWrittenName = snap.Name;
                 paWritten = true;
                 finalPa = decision.NewPA;
 
@@ -1837,7 +2474,8 @@ internal sealed class InteropBridge
                     PA = radarSnap.PA,
                     TeamName = teamName,
                     Position = posStr,
-                    LeagueReputation = radarSnap.LeagueReputation
+                    LeagueReputation = radarSnap.LeagueReputation,
+                    GrowthRemainder = hist?.GrowthRemainder ?? 0f
                 });
             }
 
@@ -1862,7 +2500,8 @@ internal sealed class InteropBridge
                     DaysMissed = radarSnap.DaysMissedThisSeason,
                     TeamName = teamName,
                     Position = posStr,
-                    LeagueReputation = radarSnap.LeagueReputation
+                    LeagueReputation = radarSnap.LeagueReputation,
+                    GrowthRemainder = hist?.GrowthRemainder ?? 0f
                 });
             }
         }
@@ -1932,6 +2571,83 @@ internal sealed class InteropBridge
     // =========================================================================
     // HELPERS
     // =========================================================================
+
+    private float ComputePositionRatingOffset(
+        int gk, int dc, int dm, int mc,
+        int dl, int dr, int wbl, int wbr,
+        int amc, int ml, int mr, int aml, int amr, int st,
+        bool isGkFallback)
+    {
+        if (!_cfg.EnablePositionRatingOffsets.Value)
+            return 0f;
+
+        if (isGkFallback && gk >= 15)
+            return _cfg.OffsetGoalkeeper.Value;
+
+        // (Ability, Offset, IsDefOrMidOrFb, IsStriker)
+        ReadOnlySpan<(int Ability, float Offset, bool IsDefOrMidOrFb, bool IsStriker)> positions = stackalloc (int, float, bool, bool)[]
+        {
+            (gk,  _cfg.OffsetGoalkeeper.Value,        true,  false),
+            (dc,  _cfg.OffsetCentreBackAndDM.Value,   true,  false),
+            (dm,  _cfg.OffsetCentreBackAndDM.Value,   true,  false),
+            (mc,  _cfg.OffsetCentralMidfielder.Value, true,  false),
+            (dl,  _cfg.OffsetFullBackAndWingBack.Value, true, false),
+            (dr,  _cfg.OffsetFullBackAndWingBack.Value, true, false),
+            (wbl, _cfg.OffsetFullBackAndWingBack.Value, true, false),
+            (wbr, _cfg.OffsetFullBackAndWingBack.Value, true, false),
+            (amc, _cfg.OffsetAttackingMidfielder.Value, false, false),
+            (ml,  _cfg.OffsetWingerAndWideMid.Value,  false, false),
+            (mr,  _cfg.OffsetWingerAndWideMid.Value,  false, false),
+            (aml, _cfg.OffsetWingerAndWideMid.Value,  false, false),
+            (amr, _cfg.OffsetWingerAndWideMid.Value,  false, false),
+            (st,  _cfg.OffsetStriker.Value,           false, true),
+        };
+
+        int maxAbility = 0;
+        bool hasNatural20 = false;
+        for (int i = 0; i < positions.Length; i++)
+        {
+            int a = positions[i].Ability;
+            if (a > maxAbility) maxAbility = a;
+            if (a >= 20) hasNatural20 = true;
+        }
+
+        if (maxAbility < 10)
+            return isGkFallback ? _cfg.OffsetGoalkeeper.Value : 0f;
+
+        int targetThreshold = hasNatural20 ? 20 : maxAbility;
+
+        bool hasNaturalStriker = false;
+        bool hasNaturalDefOrMidOrFb = false;
+        float maxOffset = float.NegativeInfinity;
+        float sumOffset = 0f;
+        int count = 0;
+
+        for (int i = 0; i < positions.Length; i++)
+        {
+            if (positions[i].Ability < targetThreshold)
+                continue;
+
+            float off = positions[i].Offset;
+            if (off > maxOffset) maxOffset = off;
+            sumOffset += off;
+            count++;
+
+            if (positions[i].IsStriker) hasNaturalStriker = true;
+            if (positions[i].IsDefOrMidOrFb) hasNaturalDefOrMidOrFb = true;
+        }
+
+        if (count == 0)
+            return 0f;
+
+        // Polivalência híbrida:
+        // - Defesas/Médios/Laterais sem ST natural: escolhe o offset mais vantajoso (máximo).
+        // - Atacantes (ST natural ou apenas AMC/Extremos/ST): média simples dos offsets naturais.
+        if (!hasNaturalStriker && hasNaturalDefOrMidOrFb)
+            return maxOffset;
+
+        return sumOffset / count;
+    }
 
     private static string CleanPersonName(string raw, int fallbackIdx)
     {
@@ -2019,6 +2735,23 @@ internal sealed class InteropBridge
     {
         if (tv == null || tv.IsNull) return "";
         try { return tv.AsString() ?? ""; } catch { return ""; }
+    }
+
+    private static int ReadFormattedInt(TypedValue? tv)
+    {
+        int direct = ReadInt(tv);
+        if (direct > 0) return direct;
+        string s = ReadString(tv);
+        if (string.IsNullOrWhiteSpace(s)) return 0;
+        var digits = new StringBuilder(s.Length);
+        for (int i = 0; i < s.Length; i++)
+        {
+            if (char.IsDigit(s[i]))
+                digits.Append(s[i]);
+        }
+        return digits.Length > 0 && int.TryParse(digits.ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsed)
+            ? parsed
+            : 0;
     }
 
     private static int ReadInt(TypedValue? tv)

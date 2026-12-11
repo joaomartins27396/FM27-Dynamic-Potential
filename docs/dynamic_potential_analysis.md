@@ -27,23 +27,29 @@ Para um jogador evoluir o `PA`, ele precisa **provar em campo** através de um d
     - **18–20 anos:** nota média `>= 7.30`.
     - **21–25 anos:** nota média `>= 7.30` (ex.: jogador emprestado que explode numa época extraordinária e regressa como opção real de primeira equipa).
     - **26–27 anos:** nota média `>= 7.45` (época fora de série).
-- **Minutos na Época + Escala Proporcional (Rotação):**
-  - Amostra mínima acumulada na época: `>= 300` minutos (~3–4 jogos) e `>= 120` minutos no ciclo bimestral (`60` dias).
-  - **Escala contínua (`minutesFactor`):** `300–599m` (`0.40x`), `600–1199m` (`0.75x`), `1200–1999m` (`1.00x`), `>= 2000m` (`1.15x`), garantindo que titulares indiscutíveis progridem mais rápido sem punir quem roda o plantel.
+- **Normalização de Nota por Posição (`PositionOffsets`):**
+  - As 14 aptidões posicionais nativas (`Ability*` em `PersonReference`) ajustam a nota média ($R_{\text{adj}} = R_{\text{raw}} + \Delta_{\text{pos}}$): **GR (`+0.30`)**, **DC/DM (`+0.20`)**, **MC (`+0.10`)**, **Laterais/AMC (`0.00`)**, **Extremos (`-0.05`)**, **ST (`-0.10`)**, com piso absoluto de nota real `6.80`.
+  - **Polivalência híbrida (`Natural == 20`):** defesas/médios/laterais sem `ST=20` recebem o offset natural mais vantajoso; atacantes (`ST=20` ou apenas `AMC/Extremos/ST`) usam a média simples das suas posições naturais.
+- **Minutos na Época + Escala Contínua (Ciclo Mensal de 30 Dias):**
+  - Amostra mínima acumulada na época: `>= 300` minutos (~3–4 jogos) e `>= 120` minutos no ciclo mensal (`30` dias), com `HighEffortCycleMinutes = 270` (~3 jogos/mês).
+  - **Escala contínua (`minutesFactor`):** varia suavemente de `0.45x` (aos `300m`) até `1.15x` (aos `2400m+`), sem degraus bruscos.
+- **Equivalência Contínua (Performance × Liga vs. PA × Raridade Mundial) & Acumulador `GrowthRemainder`:**
+  - O ganho esperado mensal $\mu_{\text{30d}}$ combina curvas contínuas de plasticidade etária (`1.25` aos 16a até `0.35` aos 27a campo / 29a GR), excesso de rendimento côncavo, margem até ao teto da liga ($PA_{\text{cap}} = PA_{\text{liga}} + 15$, com aceleração abaixo da liga e trava suave acima do teto), raridade mundial logística e instalações/personalidade.
+  - **Conservação total dos decimais:** cada jogador acumula o saldo fracionário em `GrowthRemainder` (persistido em `<SaveKey>.state` v3), disparando `+1 PA` com limiar orgânico `[0.80, 1.20]` e descontando exatamente `1.00`, com teto mensal `MaxPAIncreasePerCycle = 4` (`2` para outliers acima de ligas `< 145`).
 - **Instalações de Treino & Camadas Jovens (`TrainingFacilityRating` / `YouthFacilityRating`):**
   - Sub-19 (`16–19`): `50%` Treino + `50%` Camadas Jovens; Seniores (`20+`): `100%` Treino (usa o clube de empréstimo se emprestado).
-  - Impacto moderado na subida (`0.82x` a `1.20x`) para manter possível a revelação de craques em clubes pequenos.
+  - Impacto moderado na subida (`0.78x` a `1.25x`) para manter possível a revelação de craques em clubes pequenos.
 - **Modificadores de Personalidade:**
-  - *Determinação*, *Profissionalismo* e *Ambição* altos aumentam a probabilidade e a magnitude do ganho.
+  - *Determinação*, *Profissionalismo* e *Ambição* altos aumentam o ganho mensal esperado.
   - Jogadores acomodados (*Baixa Ambição / Baixo Profissionalismo*) raramente superam o teto inicial.
 
-### Curva de Idade (Subida)
-| Faixa Etária | Plasticidade | Ganho Típico por Ciclo (60d) | Observação |
+### Curva de Idade (Subida — Ciclos de 30 Dias)
+| Faixa Etária | Plasticidade ($B_{\text{idade}}$) | Ganho Típico por Época (~8 ciclos) | Observação |
 | :--- | :--- | :--- | :--- |
-| **16 – 21 anos** | Alta | `+1` a `+5` (cap `+8`) | Maior janela de revisão de talento subestimado / prodígios |
-| **22 – 25 anos** | Média | `+1` a `+4` | Janela clássica de *late bloomers* e afirmação pós-empréstimo |
-| **26 – 27 anos (26–29 GR)** | Baixa | `+1` a `+2` | Muito raro; exige temporada excecional |
-| **28+ anos (30+ GR)** | Nula | `0` | Jogador já atingiu maturidade física/técnica |
+| **16 – 21 anos** | Alta (`1.25 → 0.91`) | `+2` a `+18` (cap `+4`/mês) | Convergência rápida em ligas superiores ao PA atual |
+| **22 – 25 anos** | Média (`0.83 → 0.55`) | `+2` a `+8` | Janela clássica de *late bloomers* e afirmação |
+| **26 – 27 anos (26–29 GR)** | Baixa (`0.45 → 0.35`) | `+1` a `+4` | Exige consistência próxima do teto ou época de elite |
+| **28+ anos (30+ GR)** | Nula (`0`) | `0` | Jogador já atingiu maturidade física/técnica |
 
 > **Soft Cap (Teto Suave):** Não há limite rígido abaixo de `200`, mas quanto maior o `PA` atual, menor e mais exigente é a subida:
 > - `PA < 110` (distrital / divisões inferiores): `+4` a `+8` acessível para quem domina a liga.

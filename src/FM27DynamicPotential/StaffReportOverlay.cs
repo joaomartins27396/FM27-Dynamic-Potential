@@ -99,8 +99,10 @@ internal sealed class StaffReportOverlay : MonoBehaviour
     private Rect _cyclePrevRect;
     private Rect _cycleNextRect;
     private Rect _markReadRect;
+    private Rect _backfillBtnRect;
 
     private Rect _radarRefreshRect;
+    private Rect _radarRescanRect;
 
     private Rect _pagePrevRect;
     private Rect _pageNextRect;
@@ -289,6 +291,12 @@ internal sealed class StaffReportOverlay : MonoBehaviour
                     Plugin.ReportStore.MarkAllRead();
                     return;
                 }
+                if (_backfillBtnRect.width > 0f && _backfillBtnRect.Contains(mouseGui))
+                {
+                    if (Plugin.Bridge.HasPendingBackfill && !Plugin.Bridge.IsBackfillRunning)
+                        Plugin.Bridge.RequestBackfill();
+                    return;
+                }
             }
             else
             {
@@ -302,6 +310,11 @@ internal sealed class StaffReportOverlay : MonoBehaviour
                     }
                 }
                 if (_radarRefreshRect.Contains(mouseGui))
+                {
+                    Plugin.Bridge.RequestRadarRefresh(forceFullDiscovery: false);
+                    return;
+                }
+                if (_radarRescanRect.Contains(mouseGui))
                 {
                     Plugin.Bridge.RequestRadarRefresh(forceFullDiscovery: true);
                     return;
@@ -447,6 +460,16 @@ internal sealed class StaffReportOverlay : MonoBehaviour
         _markReadRect = new Rect(x + w - 130f, ty, 114f, 26f);
         DrawButtonBox(_markReadRect, "Mark All Read", false, mouseGui);
 
+        if (Plugin.Bridge.HasPendingBackfill || Plugin.Bridge.IsBackfillRunning)
+        {
+            _backfillBtnRect = new Rect(x + w - 284f, ty, 146f, 26f);
+            DrawButtonBox(_backfillBtnRect, Plugin.Bridge.BackfillProgressLabel, Plugin.Bridge.IsBackfillRunning, mouseGui);
+        }
+        else
+        {
+            _backfillBtnRect = Rect.zero;
+        }
+
         int targetCycle = (_selectedCycleIndex > 0 && _selectedCycleIndex <= _cycleOptions.Count)
             ? _cycleOptions[_selectedCycleIndex - 1]
             : -1;
@@ -550,11 +573,12 @@ internal sealed class StaffReportOverlay : MonoBehaviour
             for (int i = start; i < end; i++)
             {
                 var e = filtered[i];
-                float msgH = EstimateTextHeight(e.Summary, bodyW - 24f);
+                string displaySummary = BuildRadarDisplaySummary(e, showDebug);
+                float msgH = EstimateTextHeight(displaySummary, bodyW - 24f);
                 float cardH = 38f + msgH + (showDebug ? 20f : 6f);
                 if (cy + cardH > maxY) break;
 
-                DrawRadarCard(new Rect(x + 16f, cy, bodyW, cardH), e, msgH, showDebug);
+                DrawRadarCard(new Rect(x + 16f, cy, bodyW, cardH), e, displaySummary, msgH, showDebug);
                 cy += cardH + 8f;
             }
         }
@@ -682,8 +706,10 @@ internal sealed class StaffReportOverlay : MonoBehaviour
         if (!selectedExists) _selectedTeamKey = "__ALL__";
 
         bool scanning = Plugin.Bridge.IsScanInProgress;
-        _radarRefreshRect = new Rect(x + w - 98f, ty, 82f, 26f);
-        DrawButtonBox(_radarRefreshRect, scanning ? "Scanning..." : "Refresh", scanning, mouseGui);
+        _radarRescanRect = new Rect(x + w - 88f, ty, 72f, 26f);
+        _radarRefreshRect = new Rect(_radarRescanRect.x - 78f, ty, 72f, 26f);
+        DrawButtonBox(_radarRefreshRect, scanning ? "..." : "Refresh", scanning, mouseGui);
+        DrawButtonBox(_radarRescanRect, scanning ? "Scanning" : "Rescan", scanning, mouseGui);
 
         float cx = x + 16f;
         float maxRight = _radarRefreshRect.x - 8f;
@@ -770,8 +796,20 @@ internal sealed class StaffReportOverlay : MonoBehaviour
         }
     }
 
+    private static string BuildRadarDisplaySummary(ClubRadarEntry e, bool showDebug)
+    {
+        if (e.Status != RadarStatus.TrendingUp || e.GrowthRemainder < 0.01f)
+            return e.Summary;
+
+        string momentumLabel = e.GrowthRemainder >= 0.65f
+            ? "High (Close to Boost)"
+            : (e.GrowthRemainder >= 0.30f ? "Building Well" : "Early Stage");
+        string debugPct = showDebug ? $" • Acc: {Math.Round(e.GrowthRemainder * 100f):0}%" : "";
+        return $"{e.Summary}\nMomentum: {momentumLabel}{debugPct}";
+    }
+
     [HideFromIl2Cpp]
-    private void DrawRadarCard(Rect rect, ClubRadarEntry e, float msgH, bool showDebug)
+    private void DrawRadarCard(Rect rect, ClubRadarEntry e, string displaySummary, float msgH, bool showDebug)
     {
         _cardHitTargets.Add((rect, e.UniqueId));
         GUI.Box(rect, _emptyContent!, _styleCardBg!);
@@ -802,7 +840,7 @@ internal sealed class StaffReportOverlay : MonoBehaviour
 
         GUI.Label(
             new Rect(rect.x + 12f, rect.y + 28f, rect.width - 24f, msgH + 4f),
-            new GUIContent(e.Summary),
+            new GUIContent(displaySummary),
             _styleCardBody!);
 
         if (showDebug)
