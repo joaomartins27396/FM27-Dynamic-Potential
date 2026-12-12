@@ -85,12 +85,13 @@ internal sealed class InteropBridge
     private const int CompSlotCount = 16;
     private const int TeamSlotCount = 16;
     private const int DetailSlotCount = 32;
-    private const int NormalEvalSlotConcurrency = 8;
+    private const int PaWriteSlotCount = 8;
     private const int BackfillSlotConcurrency = 4;
 
     private const int PreFilterTimeoutTicks = 5;
     private const int ClubTimeoutTicks = 8;
-    private const int DetailTimeoutTicks = 90;
+    private const int DetailTimeoutTicks = 10;
+    private const int PaWriteTimeoutTicks = 90;
 
     private sealed class PreFilterSlot
     {
@@ -172,6 +173,19 @@ internal sealed class InteropBridge
         public Bindings.Key InjuryPronenessValKey;
         public Bindings.Key StartingAppsKey;
         public Bindings.Key SubAppsKey;
+        public readonly Dictionary<string, Bindings.Key> PropKeys = new();
+
+        public bool Busy;
+        public Stage1Candidate? Candidate;
+        public int TicksWaiting;
+        public bool AnchorArrived;
+        public int SettleTicks;
+    }
+
+    private sealed class PaWriteSlot
+    {
+        public Bindings.Key PersonKey;
+        public Bindings.Key PersonPaKey;
         public Bindings.Key EditorKey;
         public Bindings.Key EditorPaSecListKey;
         public Bindings.Key EditorAllSecListKey;
@@ -180,24 +194,29 @@ internal sealed class InteropBridge
         public Bindings.Key EditorWalkFieldsKey;
         public Bindings.Key EditorWalkSegSectionsKey;
         public Bindings.Key EditorPaFieldKey;
-        public Bindings.Key EditorPaNameKey;
         public Bindings.Key EditorPaValueKey;
-        public readonly Dictionary<string, Bindings.Key> PropKeys = new();
 
         public bool Busy;
         public bool WaitingWriteFlush;
-        public int ExpectedWrittenPa;
-        public string ExpectedWrittenName = "";
-        public string PreWriteDiag = "";
-        public Stage1Candidate? Candidate;
+        public PaWriteJob? Job;
         public int TicksWaiting;
-        public bool AnchorArrived;
         public int PreviousEditorGuid;
         public int CurrentEditorGuid;
-        public int EditorWalkDepth; // matched prefix length of [1, 0, 0, 2, 0] (0..5)
+        public int EditorWalkDepth;
         public bool EditorPaReady;
         public bool EditorPaArrived;
         public int SettleTicks;
+    }
+
+    private sealed class PaWriteJob
+    {
+        public int DbIndex;
+        public int UniqueId;
+        public string DisplayName = "";
+        public int OldPa;
+        public int NewPa;
+        public bool IsHumanClub;
+        public int Retries;
     }
 
     private sealed class Stage1Record
@@ -226,7 +245,6 @@ internal sealed class InteropBridge
         public bool IsOnActiveLoan;
         public float EffectiveRating;
         public bool IsHumanClubRadarOnly;
-        public int BackfillRetries;
     }
 
     private Bindings? _bindings;
@@ -274,6 +292,10 @@ internal sealed class InteropBridge
     private readonly CompSlot[] _compSlots = new CompSlot[CompSlotCount];
     private readonly TeamSlot[] _teamSlots = new TeamSlot[TeamSlotCount];
     private readonly DetailSlot[] _detailSlots = new DetailSlot[DetailSlotCount];
+    private readonly PaWriteSlot[] _paWriteSlots = new PaWriteSlot[PaWriteSlotCount];
+    private readonly Queue<PaWriteJob> _pendingPaWrites = new();
+    private int _paWritesConfirmedThisCycle;
+    private int _paWritesFailedThisCycle;
     private readonly Dictionary<ulong, Action<TypedValue?>> _keyListeners = new();
     private readonly List<string> _activeDetailPropNames = new();
 
@@ -298,7 +320,7 @@ internal sealed class InteropBridge
     private int _cacheCursor;
 
     // Evaluation state machine
-    private enum ScanPhase { Idle, Stage1PreFilter, Stage2aFetchClubFacilities, Stage2aFetchDivisionReputations, Stage2aFetchTeamNames, Stage2bEvaluatePlayers }
+    private enum ScanPhase { Idle, Stage1PreFilter, Stage2aFetchClubFacilities, Stage2aFetchDivisionReputations, Stage2aFetchTeamNames, Stage2bEvaluatePlayers, Stage2cApplyPaWrites }
     private ScanPhase _phase = ScanPhase.Idle;
     private int _nextScanDbIndex;
     private int _consecutiveNullPersons;
@@ -579,27 +601,38 @@ internal sealed class InteropBridge
                 var combinedRowKey = BindChildProperty(ref seasonStatsKey, "SeasonStatsCombinedRow", owner);
                 dSlot.StartingAppsKey = BindChildProperty(ref combinedRowKey, "StartingAppearances", owner);
                 dSlot.SubAppsKey = BindChildProperty(ref combinedRowKey, "SubAppearances", owner);
-                dSlot.EditorKey = BindChildProperty(ref dSlot.PersonKey, "Editor", owner);
-                dSlot.EditorPaSecListKey = BindChildProperty(ref dSlot.EditorKey, "PlayerAttributeSections", owner);
-                dSlot.EditorAllSecListKey = BindChildProperty(ref dSlot.EditorKey, "Sections", owner);
-
-                dSlot.EditorWalkNodeKey = SetChildNode(ref rootKey, $"FM27DP_EW_{i}", dummyEditorFieldTv);
-                dSlot.EditorWalkSectionsKey = BindChildProperty(ref dSlot.EditorWalkNodeKey, "Sections", owner);
-                dSlot.EditorWalkFieldsKey = BindChildProperty(ref dSlot.EditorWalkNodeKey, "Fields", owner);
-                dSlot.EditorWalkSegSectionsKey = BindChildProperty(ref dSlot.EditorWalkNodeKey, "SegmentedSections", owner);
-
-                dSlot.EditorPaFieldKey = SetChildNode(ref rootKey, $"FM27DP_EF{i}", dummyEditorFieldTv);
-                dSlot.EditorPaNameKey = BindChildProperty(ref dSlot.EditorPaFieldKey, "Name", owner);
-                dSlot.EditorPaValueKey = BindChildProperty(ref dSlot.EditorPaFieldKey, "PropertyValue", owner);
-                _keyListeners[dSlot.EditorPaValueKey.m_key] = _ => OnDetailSlotEditorPaReceived(captured);
                 var teamKey = BindChildProperty(ref dSlot.PersonKey, "Team", owner);
                 dSlot.TeamNameKey = BindChildProperty(ref teamKey, "Name", owner);
                 dSlot.TeamShortNameKey = BindChildProperty(ref teamKey, "ShortDisplayName", owner);
                 _detailSlots[i] = dSlot;
             }
 
+            // 6. Criar 8 slots dedicados apenas para escrita nativa de PA (Stage 2c / Backfill)
+            for (int i = 0; i < PaWriteSlotCount; i++)
+            {
+                var wSlot = new PaWriteSlot
+                {
+                    PersonKey = SetChildNode(ref rootKey, $"FM27DP_W{i}", dummyPersonTv)
+                };
+                int captured = i;
+                wSlot.PersonPaKey = BindChildProperty(ref wSlot.PersonKey, "PlayerPotentialAbility", owner);
+                wSlot.EditorKey = BindChildProperty(ref wSlot.PersonKey, "Editor", owner);
+                wSlot.EditorPaSecListKey = BindChildProperty(ref wSlot.EditorKey, "PlayerAttributeSections", owner);
+                wSlot.EditorAllSecListKey = BindChildProperty(ref wSlot.EditorKey, "Sections", owner);
+
+                wSlot.EditorWalkNodeKey = SetChildNode(ref rootKey, $"FM27DP_EW_{i}", dummyEditorFieldTv);
+                wSlot.EditorWalkSectionsKey = BindChildProperty(ref wSlot.EditorWalkNodeKey, "Sections", owner);
+                wSlot.EditorWalkFieldsKey = BindChildProperty(ref wSlot.EditorWalkNodeKey, "Fields", owner);
+                wSlot.EditorWalkSegSectionsKey = BindChildProperty(ref wSlot.EditorWalkNodeKey, "SegmentedSections", owner);
+
+                wSlot.EditorPaFieldKey = SetChildNode(ref rootKey, $"FM27DP_EF{i}", dummyEditorFieldTv);
+                wSlot.EditorPaValueKey = BindChildProperty(ref wSlot.EditorPaFieldKey, "PropertyValue", owner);
+                _keyListeners[wSlot.EditorPaValueKey.m_key] = _ => OnPaWriteSlotEditorPaReceived(captured);
+                _paWriteSlots[i] = wSlot;
+            }
+
             _slotsInitialized = true;
-            Plugin.Log.LogInfo($"[DynamicPotential] SI.Bindable tree initialized ({PreFilterSlotCount} pre-slots, {ClubSlotCount} club-slots, {DetailSlotCount} detail-slots, {_activeDetailPropNames.Count} detail props).");
+            Plugin.Log.LogInfo($"[DynamicPotential] SI.Bindable tree initialized ({PreFilterSlotCount} pre-slots, {ClubSlotCount} club-slots, {DetailSlotCount} detail-slots, {PaWriteSlotCount} pa-write-slots, {_activeDetailPropNames.Count} detail props).");
             return true;
         }
         catch (Exception ex)
@@ -668,9 +701,10 @@ internal sealed class InteropBridge
             if (_preSlots[i] != null) _preSlots[i].Busy = false;
         for (int i = 0; i < ClubSlotCount; i++)
             if (_clubSlots[i] != null) _clubSlots[i].Busy = false;
-        int activeLimit = _isBackfillPass ? BackfillSlotConcurrency : DetailSlotCount;
         for (int i = 0; i < DetailSlotCount; i++)
-            if (_detailSlots[i] != null) { _detailSlots[i].Busy = false; _detailSlots[i].WaitingWriteFlush = false; }
+            if (_detailSlots[i] != null) _detailSlots[i].Busy = false;
+        for (int i = 0; i < PaWriteSlotCount; i++)
+            if (_paWriteSlots[i] != null) { _paWriteSlots[i].Busy = false; _paWriteSlots[i].WaitingWriteFlush = false; }
 
         _pendingSaveLoad = true;
         _saveLoadWaitTicks = 12;
@@ -742,6 +776,9 @@ internal sealed class InteropBridge
                 break;
             case ScanPhase.Stage2bEvaluatePlayers:
                 TickStage2bDetailedEvaluation();
+                break;
+            case ScanPhase.Stage2cApplyPaWrites:
+                TickStage2cApplyPaWrites();
                 break;
         }
     }
@@ -862,8 +899,11 @@ internal sealed class InteropBridge
         _consecutiveNullPersons = 0;
         _stage1Records.Clear();
         _candidateQueue.Clear();
+        _pendingPaWrites.Clear();
         for (int i = 0; i < PreFilterSlotCount; i++)
             _preSlots[i].Busy = false;
+        for (int i = 0; i < PaWriteSlotCount; i++)
+            _paWriteSlots[i].Busy = false;
 
         _cycleStopwatch.Restart();
         _stageStopwatch.Restart();
@@ -987,6 +1027,11 @@ internal sealed class InteropBridge
         _decayedPlayers = 0;
         _consolePlayerLogsThisCycle = 0;
         _verifiedWritesLoggedThisCycle = 0;
+        _paWritesConfirmedThisCycle = 0;
+        _paWritesFailedThisCycle = 0;
+        _pendingPaWrites.Clear();
+        for (int i = 0; i < PaWriteSlotCount; i++)
+            _paWriteSlots[i].Busy = false;
         _activeDivisionsCount = 0;
         _inactiveDivisionsCount = 0;
         _clubsFetchedCount = 0;
@@ -1004,10 +1049,7 @@ internal sealed class InteropBridge
             _teamSlots[i].Busy = false;
         int activeLimit = _isBackfillPass ? BackfillSlotConcurrency : DetailSlotCount;
         for (int i = 0; i < DetailSlotCount; i++)
-        {
             _detailSlots[i].Busy = false;
-            _detailSlots[i].WaitingWriteFlush = false;
-        }
 
         string mode = _hasPlayerCache ? $"cache={_cachedPlayerDbIndices.Count} + new>={_nextScanDbIndex}" : "full scan";
         Plugin.Log.LogInfo($"[DynamicPotential] >>> Starting Cycle #{_state.EvaluationCycleCount} ({_currentDateStr}, {mode})...");
@@ -1096,11 +1138,8 @@ internal sealed class InteropBridge
                     });
                 }
                 int activeLimit = _isBackfillPass ? BackfillSlotConcurrency : DetailSlotCount;
-        for (int i = 0; i < DetailSlotCount; i++)
-                {
+                for (int i = 0; i < DetailSlotCount; i++)
                     _detailSlots[i].Busy = false;
-                    _detailSlots[i].WaitingWriteFlush = false;
-                }
                 Plugin.Log.LogInfo($"[DynamicPotential:Backfill] Stage 1 matched {_stage1Records.Count}/{_pendingBackfill.Count} players in {_stageStopwatch.Elapsed.TotalSeconds:F2}s. Applying verified PA updates...");
                 _phase = ScanPhase.Stage2bEvaluatePlayers;
                 return;
@@ -1148,11 +1187,8 @@ internal sealed class InteropBridge
                 for (int i = 0; i < TeamSlotCount; i++)
                     _teamSlots[i].Busy = false;
                 int activeLimit = _isBackfillPass ? BackfillSlotConcurrency : DetailSlotCount;
-        for (int i = 0; i < DetailSlotCount; i++)
-                {
+                for (int i = 0; i < DetailSlotCount; i++)
                     _detailSlots[i].Busy = false;
-                    _detailSlots[i].WaitingWriteFlush = false;
-                }
 
                 if (_pendingDivisionIndices.Count > 0)
                     _phase = ScanPhase.Stage2aFetchDivisionReputations;
@@ -1727,65 +1763,65 @@ internal sealed class InteropBridge
     private void OnDetailSlotAnchorReceived(int slotIdx)
     {
         var dSlot = _detailSlots[slotIdx];
-        if (!dSlot.Busy || dSlot.WaitingWriteFlush) return;
+        if (!dSlot.Busy) return;
         dSlot.AnchorArrived = true;
     }
 
     private static readonly int[] TargetPpabPath = { 1, 0, 0, 2, 0 };
     private const uint EditorGuidPairId = 0x47756964u; // 'Guid'
 
-    private void OnDetailSlotEditorPaReceived(int slotIdx)
+    private void OnPaWriteSlotEditorPaReceived(int slotIdx)
     {
-        var dSlot = _detailSlots[slotIdx];
-        if (!dSlot.Busy || dSlot.WaitingWriteFlush || !dSlot.EditorPaReady) return;
-        dSlot.EditorPaArrived = true;
+        var wSlot = _paWriteSlots[slotIdx];
+        if (!wSlot.Busy || wSlot.WaitingWriteFlush || !wSlot.EditorPaReady) return;
+        wSlot.EditorPaArrived = true;
     }
 
-    private void StepEditorPaWalker(DetailSlot dSlot)
+    private void StepEditorPaWalker(PaWriteSlot wSlot)
     {
-        if (dSlot.EditorPaReady || _bindings == null)
+        if (wSlot.EditorPaReady || _bindings == null)
             return;
 
-        if (dSlot.CurrentEditorGuid == 0)
+        if (wSlot.CurrentEditorGuid == 0)
         {
-            var edTv = _bindings.Get(ref dSlot.EditorKey);
+            var edTv = _bindings.Get(ref wSlot.EditorKey);
             if (edTv == null || edTv.IsNull) return;
             if (!edTv.TryGet<EditorReference>(out var edRef) || edRef?.m_id == null) return;
             int guid = GetPairValue(edRef.m_id, EditorGuidPairId);
             if (guid == 0) return;
-            if (guid == dSlot.PreviousEditorGuid && dSlot.TicksWaiting < 3) return;
-            dSlot.CurrentEditorGuid = guid;
+            if (guid == wSlot.PreviousEditorGuid && wSlot.TicksWaiting < 3) return;
+            wSlot.CurrentEditorGuid = guid;
         }
 
         TypedValue? bestTv = null;
-        int bestDepth = dSlot.EditorWalkDepth;
+        int bestDepth = wSlot.EditorWalkDepth;
 
-        if (dSlot.EditorWalkDepth == 0)
+        if (wSlot.EditorWalkDepth == 0)
         {
-            ScanListForPpabPrefix(_bindings.Get(ref dSlot.EditorPaSecListKey), dSlot.CurrentEditorGuid, ref bestDepth, ref bestTv);
+            ScanListForPpabPrefix(_bindings.Get(ref wSlot.EditorPaSecListKey), wSlot.CurrentEditorGuid, ref bestDepth, ref bestTv);
             if (bestTv == null)
-                ScanListForPpabPrefix(_bindings.Get(ref dSlot.EditorAllSecListKey), dSlot.CurrentEditorGuid, ref bestDepth, ref bestTv);
+                ScanListForPpabPrefix(_bindings.Get(ref wSlot.EditorAllSecListKey), wSlot.CurrentEditorGuid, ref bestDepth, ref bestTv);
         }
         else
         {
-            ScanListForPpabPrefix(_bindings.Get(ref dSlot.EditorWalkSectionsKey), dSlot.CurrentEditorGuid, ref bestDepth, ref bestTv);
-            ScanListForPpabPrefix(_bindings.Get(ref dSlot.EditorWalkFieldsKey), dSlot.CurrentEditorGuid, ref bestDepth, ref bestTv);
-            ScanListForPpabPrefix(_bindings.Get(ref dSlot.EditorWalkSegSectionsKey), dSlot.CurrentEditorGuid, ref bestDepth, ref bestTv);
+            ScanListForPpabPrefix(_bindings.Get(ref wSlot.EditorWalkSectionsKey), wSlot.CurrentEditorGuid, ref bestDepth, ref bestTv);
+            ScanListForPpabPrefix(_bindings.Get(ref wSlot.EditorWalkFieldsKey), wSlot.CurrentEditorGuid, ref bestDepth, ref bestTv);
+            ScanListForPpabPrefix(_bindings.Get(ref wSlot.EditorWalkSegSectionsKey), wSlot.CurrentEditorGuid, ref bestDepth, ref bestTv);
         }
 
-        if (bestTv == null || bestDepth <= dSlot.EditorWalkDepth)
+        if (bestTv == null || bestDepth <= wSlot.EditorWalkDepth)
             return;
 
-        dSlot.EditorWalkDepth = bestDepth;
+        wSlot.EditorWalkDepth = bestDepth;
         if (bestDepth >= TargetPpabPath.Length)
         {
-            dSlot.EditorPaReady = true;
-            dSlot.EditorPaArrived = false;
-            _bindings.Set(ref dSlot.EditorPaFieldKey, bestTv, Bindings.SetFlags.ForceUpdateValue);
+            wSlot.EditorPaReady = true;
+            wSlot.EditorPaArrived = false;
+            _bindings.Set(ref wSlot.EditorPaFieldKey, bestTv, Bindings.SetFlags.ForceUpdateValue);
         }
         else
         {
-            _bindings.Set(ref dSlot.EditorWalkNodeKey, bestTv, Bindings.SetFlags.ForceUpdateValue);
+            _bindings.Set(ref wSlot.EditorWalkNodeKey, bestTv, Bindings.SetFlags.ForceUpdateValue);
         }
     }
 
@@ -1881,123 +1917,44 @@ internal sealed class InteropBridge
     {
         int busyCount = 0;
 
-        int activeLimit = _isBackfillPass
-            ? BackfillSlotConcurrency
-            : (_isRadarOnlyRefresh ? DetailSlotCount : NormalEvalSlotConcurrency);
         for (int i = 0; i < DetailSlotCount; i++)
         {
             var dSlot = _detailSlots[i];
             if (dSlot.Busy)
             {
-                if (dSlot.WaitingWriteFlush)
+                dSlot.TicksWaiting++;
+                bool ready;
+                if (dSlot.AnchorArrived)
                 {
-                    dSlot.TicksWaiting++;
-                    int personPa = dSlot.PropKeys.TryGetValue("PlayerPotentialAbility", out var pKey)
-                        ? ReadInt(_bindings!.Get(ref pKey))
-                        : -1;
-                    bool confirmed = personPa == dSlot.ExpectedWrittenPa;
-                    if (!confirmed && dSlot.TicksWaiting < 15)
-                    {
-                        busyCount++;
-                        continue;
-                    }
-
-                    if (_isBackfillPass)
-                    {
-                        int editorPa = ReadInt(_bindings!.Get(ref dSlot.EditorPaValueKey));
-                        if (confirmed)
-                        {
-                            _backfillVerifiedOk++;
-                            if (dSlot.Candidate != null)
-                                _pendingBackfill.Remove(dSlot.Candidate.Record.UniqueId);
-                            bool isClub = dSlot.Candidate != null && TryMatchHumanClubRelation(dSlot.Candidate.Record, out _);
-                            if (isClub)
-                            {
-                                Plugin.Log.LogInfo($"[DynamicPotential:Backfill:Club] Verified PA: {dSlot.ExpectedWrittenName} -> {personPa}");
-                            }
-                            else if (_backfillLoggedGlobal < 5)
-                            {
-                                _backfillLoggedGlobal++;
-                                Plugin.Log.LogInfo($"[DynamicPotential:Backfill:Verify] Native PA write confirmed: {dSlot.ExpectedWrittenName} -> {personPa}");
-                            }
-                        }
-                        else
-                        {
-                            _backfillVerifiedFail++;
-                            if (_backfillVerifiedFail <= 5)
-                            {
-                                var postTv = _bindings!.Get(ref dSlot.EditorPaValueKey);
-                                Plugin.Log.LogWarning($"[DynamicPotential:Backfill:Verify] Mismatch for {dSlot.ExpectedWrittenName}: expected={dSlot.ExpectedWrittenPa}, PersonPA={personPa}, EditorPA={editorPa} (post={DescribeTypedValue(postTv)}), {dSlot.PreWriteDiag}");
-                            }
-                            if (_backfillVerifiedFail >= 10 && _backfillVerifiedOk == 0 && _candidateQueue.Count > 0)
-                            {
-                                Plugin.Log.LogWarning("[DynamicPotential:Backfill] First 10 writes failed verification — aborting early and preserving backfill file.");
-                                _candidateQueue.Clear();
-                            }
-                        }
-                    }
-                    else if (_verifiedWritesLoggedThisCycle < 3 && dSlot.ExpectedWrittenPa > 0)
-                    {
-                        _verifiedWritesLoggedThisCycle++;
-                        int editorPa = ReadInt(_bindings!.Get(ref dSlot.EditorPaValueKey));
-                        if (confirmed)
-                            Plugin.Log.LogInfo($"[DynamicPotential:Verify] Native PA write confirmed: {dSlot.ExpectedWrittenName} -> {personPa}");
-                        else
-                            Plugin.Log.LogWarning($"[DynamicPotential:Verify] PA write mismatch for {dSlot.ExpectedWrittenName}: expected={dSlot.ExpectedWrittenPa}, PersonPA={personPa}, EditorPA={editorPa}");
-                    }
-
-                    dSlot.WaitingWriteFlush = false;
-                    dSlot.Busy = false;
+                    dSlot.SettleTicks++;
+                    ready = dSlot.SettleTicks >= 1;
                 }
                 else
                 {
-                    dSlot.TicksWaiting++;
-                    bool needEditor = !_isRadarOnlyRefresh && (dSlot.Candidate == null || !dSlot.Candidate.IsHumanClubRadarOnly);
-                    if (needEditor && !dSlot.EditorPaReady)
-                        StepEditorPaWalker(dSlot);
-                    bool ready;
-                    if (dSlot.AnchorArrived && (!needEditor || (dSlot.EditorPaReady && dSlot.EditorPaArrived)))
-                    {
-                        dSlot.SettleTicks++;
-                        ready = dSlot.SettleTicks >= 1;
-                    }
-                    else
-                    {
-                        ready = dSlot.TicksWaiting >= DetailTimeoutTicks;
-                    }
-
-                    if (!ready)
-                    {
-                        busyCount++;
-                        continue;
-                    }
-
-                    bool wrotePa = _isBackfillPass ? ApplyBackfillDetailSlot(dSlot) : EvaluateAndApplyDetailSlot(dSlot);
-                    if (wrotePa)
-                    {
-                        dSlot.WaitingWriteFlush = true;
-                        dSlot.TicksWaiting = 0;
-                        busyCount++;
-                        continue;
-                    }
-
-                    dSlot.Busy = false;
+                    ready = dSlot.TicksWaiting >= DetailTimeoutTicks;
                 }
+
+                if (!ready)
+                {
+                    busyCount++;
+                    continue;
+                }
+
+                if (_isBackfillPass)
+                    QueueBackfillWriteFromDetailSlot(dSlot);
+                else
+                    EvaluateAndQueueDetailSlot(dSlot);
+
+                dSlot.Busy = false;
             }
 
-            if (i < activeLimit && _candidateQueue.Count > 0)
+            if (_candidateQueue.Count > 0)
             {
                 var cand = _candidateQueue.Dequeue();
                 dSlot.Candidate = cand;
                 dSlot.Busy = true;
-                dSlot.WaitingWriteFlush = false;
                 dSlot.TicksWaiting = 0;
                 dSlot.AnchorArrived = false;
-                dSlot.PreviousEditorGuid = dSlot.CurrentEditorGuid;
-                dSlot.CurrentEditorGuid = 0;
-                dSlot.EditorWalkDepth = 0;
-                dSlot.EditorPaReady = false;
-                dSlot.EditorPaArrived = false;
                 dSlot.SettleTicks = 0;
 
                 _bindings!.Set(ref dSlot.PersonKey, TypedValue.Create(new PersonReference(cand.Record.DbIndex)), Bindings.SetFlags.ForceUpdateValue);
@@ -2007,47 +1964,215 @@ internal sealed class InteropBridge
 
         if (busyCount == 0 && _candidateQueue.Count == 0)
         {
-            _phase = ScanPhase.Idle;
-            _cycleStopwatch.Stop();
-
-            if (_isBackfillPass)
+            if (_pendingPaWrites.Count > 0)
             {
-                FinishBackfillPass();
+                _stageStopwatch.Restart();
+                _phase = ScanPhase.Stage2cApplyPaWrites;
+                if (!_isBackfillPass)
+                    Plugin.Log.LogInfo($"[DynamicPotential] Stage 2b evaluated {_evaluatedPlayers} players in {_cycleStopwatch.Elapsed.TotalSeconds:F2}s. Applying {_pendingPaWrites.Count} verified PA write(s)...");
                 return;
             }
 
-            if (_isRadarOnlyRefresh)
+            FinishCycleOrBackfill();
+        }
+    }
+
+    private void TickStage2cApplyPaWrites()
+    {
+        int busyCount = 0;
+        int activeLimit = _isBackfillPass ? BackfillSlotConcurrency : PaWriteSlotCount;
+
+        for (int i = 0; i < PaWriteSlotCount; i++)
+        {
+            var wSlot = _paWriteSlots[i];
+            if (wSlot.Busy)
             {
-                _isRadarOnlyRefresh = false;
-                if (_cfg.EnableStaffReports.Value)
+                if (wSlot.WaitingWriteFlush)
                 {
-                    Plugin.ReportStore.SetRadarSnapshot(_currentDateStr, _currentTotalDays, _cycleRadarBuffer, _radarTargetDbIndices);
-                    Plugin.ReportStore.SetTrainingSnapshot(_cycleTrainingBuffer);
+                    wSlot.TicksWaiting++;
+                    int personPa = ReadInt(_bindings!.Get(ref wSlot.PersonPaKey));
+                    var job = wSlot.Job!;
+                    bool confirmed = personPa == job.NewPa;
+                    if (!confirmed && wSlot.TicksWaiting < 15)
+                    {
+                        busyCount++;
+                        continue;
+                    }
+
+                    if (_isBackfillPass)
+                    {
+                        if (confirmed)
+                        {
+                            _backfillVerifiedOk++;
+                            _pendingBackfill.Remove(job.UniqueId);
+                            if (job.IsHumanClub)
+                                Plugin.Log.LogInfo($"[DynamicPotential:Backfill:Club] Verified PA: {job.DisplayName} -> {personPa}");
+                            else if (_backfillLoggedGlobal < 5)
+                            {
+                                _backfillLoggedGlobal++;
+                                Plugin.Log.LogInfo($"[DynamicPotential:Backfill:Verify] Native PA write confirmed: {job.DisplayName} -> {personPa}");
+                            }
+                        }
+                        else
+                        {
+                            _backfillVerifiedFail++;
+                            if (_backfillVerifiedFail <= 5)
+                            {
+                                int editorPa = ReadInt(_bindings.Get(ref wSlot.EditorPaValueKey));
+                                Plugin.Log.LogWarning($"[DynamicPotential:Backfill:Verify] Mismatch for {job.DisplayName}: expected={job.NewPa}, PersonPA={personPa}, EditorPA={editorPa}");
+                            }
+                            if (_backfillVerifiedFail >= 10 && _backfillVerifiedOk == 0 && _pendingPaWrites.Count > 0)
+                            {
+                                Plugin.Log.LogWarning("[DynamicPotential:Backfill] First 10 writes failed verification — aborting early and preserving backfill file.");
+                                _pendingPaWrites.Clear();
+                            }
+                        }
+                    }
+                    else
+                    {
+                        if (confirmed)
+                        {
+                            _paWritesConfirmedThisCycle++;
+                            if (_verifiedWritesLoggedThisCycle < 3)
+                            {
+                                _verifiedWritesLoggedThisCycle++;
+                                Plugin.Log.LogInfo($"[DynamicPotential:Verify] Native PA write confirmed: {job.DisplayName} -> {personPa}");
+                            }
+                        }
+                        else
+                        {
+                            _paWritesFailedThisCycle++;
+                            if (_paWritesFailedThisCycle <= 5)
+                            {
+                                int editorPa = ReadInt(_bindings.Get(ref wSlot.EditorPaValueKey));
+                                Plugin.Log.LogWarning($"[DynamicPotential:Verify] PA write mismatch for {job.DisplayName}: expected={job.NewPa}, PersonPA={personPa}, EditorPA={editorPa}");
+                            }
+                        }
+                    }
+
+                    wSlot.WaitingWriteFlush = false;
+                    wSlot.Busy = false;
                 }
-                Plugin.Log.LogInfo($"[DynamicPotential] Club Radar refreshed in {_cycleStopwatch.Elapsed.TotalSeconds:F2}s ({_currentDateStr}, {_radarTargetDbIndices.Count} club players, {_cycleRadarBuffer.Count} flagged, {_cycleTrainingBuffer.Count} prospects).");
-                return;
+                else
+                {
+                    wSlot.TicksWaiting++;
+                    if (!wSlot.EditorPaReady)
+                        StepEditorPaWalker(wSlot);
+
+                    bool ready;
+                    if (wSlot.EditorPaReady && wSlot.EditorPaArrived)
+                    {
+                        wSlot.SettleTicks++;
+                        ready = wSlot.SettleTicks >= 1;
+                    }
+                    else
+                    {
+                        ready = wSlot.TicksWaiting >= PaWriteTimeoutTicks;
+                    }
+
+                    if (!ready)
+                    {
+                        busyCount++;
+                        continue;
+                    }
+
+                    var job = wSlot.Job!;
+                    if (!wSlot.EditorPaReady || !wSlot.EditorPaArrived)
+                    {
+                        if (job.Retries < 2)
+                        {
+                            job.Retries++;
+                            _pendingPaWrites.Enqueue(job);
+                        }
+                        else if (_isBackfillPass)
+                        {
+                            _backfillVerifiedFail++;
+                        }
+                        else
+                        {
+                            _paWritesFailedThisCycle++;
+                        }
+                        wSlot.Busy = false;
+                    }
+                    else
+                    {
+                        var editorValKey = wSlot.EditorPaValueKey;
+                        _bindings!.Set(ref editorValKey, TypedValue.Create(job.NewPa), Bindings.SetFlags.UpdateHandler);
+                        wSlot.WaitingWriteFlush = true;
+                        wSlot.TicksWaiting = 0;
+                        busyCount++;
+                        continue;
+                    }
+                }
             }
 
-            _state.Save();
-            _state.SavePlayerCache(_cachedPlayerDbIndices, _cachedPosOffsets, _highWaterDbIndex, _lastFullRescanCycle);
+            if (i < activeLimit && _pendingPaWrites.Count > 0)
+            {
+                var job = _pendingPaWrites.Dequeue();
+                wSlot.Job = job;
+                wSlot.Busy = true;
+                wSlot.WaitingWriteFlush = false;
+                wSlot.TicksWaiting = 0;
+                wSlot.PreviousEditorGuid = wSlot.CurrentEditorGuid;
+                wSlot.CurrentEditorGuid = 0;
+                wSlot.EditorWalkDepth = 0;
+                wSlot.EditorPaReady = false;
+                wSlot.EditorPaArrived = false;
+                wSlot.SettleTicks = 0;
 
+                _bindings!.Set(ref wSlot.PersonKey, TypedValue.Create(new PersonReference(job.DbIndex)), Bindings.SetFlags.ForceUpdateValue);
+                busyCount++;
+            }
+        }
+
+        if (busyCount == 0 && _pendingPaWrites.Count == 0)
+        {
+            FinishCycleOrBackfill();
+        }
+    }
+
+    private void FinishCycleOrBackfill()
+    {
+        _phase = ScanPhase.Idle;
+        _cycleStopwatch.Stop();
+
+        if (_isBackfillPass)
+        {
+            FinishBackfillPass();
+            return;
+        }
+
+        if (_isRadarOnlyRefresh)
+        {
+            _isRadarOnlyRefresh = false;
             if (_cfg.EnableStaffReports.Value)
             {
-                var humanIndices = new List<int>(_lastHumanClubCandidates.Count);
-                for (int i = 0; i < _lastHumanClubCandidates.Count; i++)
-                    humanIndices.Add(_lastHumanClubCandidates[i].Record.DbIndex);
-
-                Plugin.ReportStore.SetRadarSnapshot(_currentDateStr, _currentTotalDays, _cycleRadarBuffer, humanIndices);
+                Plugin.ReportStore.SetRadarSnapshot(_currentDateStr, _currentTotalDays, _cycleRadarBuffer, _radarTargetDbIndices);
                 Plugin.ReportStore.SetTrainingSnapshot(_cycleTrainingBuffer);
-                if (_cycleReportBuffer.Count > 0)
-                {
-                    Plugin.ReportStore.AddCycleEntries(_cycleReportBuffer, _cfg.WriteStaffReportTextFile.Value);
-                    Plugin.Overlay?.NotifyNewReports(_cycleReportBuffer.Count);
-                }
             }
-
-            Plugin.Log.LogInfo($"[DynamicPotential] <<< Cycle #{_state.EvaluationCycleCount} completed in {_cycleStopwatch.Elapsed.TotalSeconds:F2}s ({_currentDateStr}): evaluated={_evaluatedPlayers}, grown={_grownPlayers}, decayed={_decayedPlayers}, clubPlayers={_lastHumanClubCandidates.Count}, clubReports={_cycleReportBuffer.Count}, clubRadar={_cycleRadarBuffer.Count}.");
+            Plugin.Log.LogInfo($"[DynamicPotential] Club Radar refreshed in {_cycleStopwatch.Elapsed.TotalSeconds:F2}s ({_currentDateStr}, {_radarTargetDbIndices.Count} club players, {_cycleRadarBuffer.Count} flagged, {_cycleTrainingBuffer.Count} prospects).");
+            return;
         }
+
+        _state.Save();
+        _state.SavePlayerCache(_cachedPlayerDbIndices, _cachedPosOffsets, _highWaterDbIndex, _lastFullRescanCycle);
+
+        if (_cfg.EnableStaffReports.Value)
+        {
+            var humanIndices = new List<int>(_lastHumanClubCandidates.Count);
+            for (int i = 0; i < _lastHumanClubCandidates.Count; i++)
+                humanIndices.Add(_lastHumanClubCandidates[i].Record.DbIndex);
+
+            Plugin.ReportStore.SetRadarSnapshot(_currentDateStr, _currentTotalDays, _cycleRadarBuffer, humanIndices);
+            Plugin.ReportStore.SetTrainingSnapshot(_cycleTrainingBuffer);
+            if (_cycleReportBuffer.Count > 0)
+            {
+                Plugin.ReportStore.AddCycleEntries(_cycleReportBuffer, _cfg.WriteStaffReportTextFile.Value);
+                Plugin.Overlay?.NotifyNewReports(_cycleReportBuffer.Count);
+            }
+        }
+
+        Plugin.Log.LogInfo($"[DynamicPotential] <<< Cycle #{_state.EvaluationCycleCount} completed in {_cycleStopwatch.Elapsed.TotalSeconds:F2}s ({_currentDateStr}): evaluated={_evaluatedPlayers}, grown={_grownPlayers}, decayed={_decayedPlayers}, verifiedWrites={_paWritesConfirmedThisCycle}, failedWrites={_paWritesFailedThisCycle}, clubPlayers={_lastHumanClubCandidates.Count}, clubReports={_cycleReportBuffer.Count}, clubRadar={_cycleRadarBuffer.Count}.");
     }
 
     public bool IsScanInProgress => _phase != ScanPhase.Idle;
@@ -2133,11 +2258,11 @@ internal sealed class InteropBridge
         }
     }
 
-    private bool ApplyBackfillDetailSlot(DetailSlot dSlot)
+    private void QueueBackfillWriteFromDetailSlot(DetailSlot dSlot)
     {
         var cand = dSlot.Candidate;
         if (cand == null || !_pendingBackfill.TryGetValue(cand.Record.UniqueId, out var bf))
-            return false;
+            return;
 
         int ca = dSlot.PropKeys.TryGetValue("PlayerCurrentAbility", out var caKey) ? ReadInt(_bindings!.Get(ref caKey)) : 0;
         int pa = dSlot.PropKeys.TryGetValue("PlayerPotentialAbility", out var paKey) ? ReadInt(_bindings!.Get(ref paKey)) : 0;
@@ -2149,7 +2274,7 @@ internal sealed class InteropBridge
         {
             _backfillSkipped++;
             _pendingBackfill.Remove(cand.Record.UniqueId);
-            return false;
+            return;
         }
 
         int targetPa = Math.Clamp(pa + bf.NetDelta, Math.Max(1, ca), 200);
@@ -2157,38 +2282,18 @@ internal sealed class InteropBridge
         {
             _backfillSkipped++;
             _pendingBackfill.Remove(cand.Record.UniqueId);
-            return false;
+            return;
         }
 
-        if (!dSlot.EditorPaReady || !dSlot.EditorPaArrived)
+        _pendingPaWrites.Enqueue(new PaWriteJob
         {
-            if (cand.BackfillRetries < 2)
-            {
-                cand.BackfillRetries++;
-                _candidateQueue.Enqueue(cand);
-                return false;
-            }
-            _backfillVerifiedFail++;
-            if (_backfillVerifiedFail <= 5)
-            {
-                Plugin.Log.LogWarning($"[DynamicPotential:Backfill:Verify] Editor field timed out for {name} ({pa} -> {targetPa}): depth={dSlot.EditorWalkDepth}, ready={dSlot.EditorPaReady}, edArr={dSlot.EditorPaArrived}, ticks={dSlot.TicksWaiting}");
-            }
-            return false;
-        }
-
-        var editorValKey = dSlot.EditorPaValueKey;
-        var nmTv = _bindings!.Get(ref dSlot.EditorPaNameKey);
-        var preTv = _bindings.Get(ref editorValKey);
-        string extraDiag = "";
-        if (dSlot == _detailSlots[0])
-        {
-            extraDiag = $", guid={dSlot.CurrentEditorGuid}, paSec={DescribeListPaths(_bindings.Get(ref dSlot.EditorPaSecListKey))}, wSec={DescribeListPaths(_bindings.Get(ref dSlot.EditorWalkSectionsKey))}, wFld={DescribeListPaths(_bindings.Get(ref dSlot.EditorWalkFieldsKey))}, wSeg={DescribeListPaths(_bindings.Get(ref dSlot.EditorWalkSegSectionsKey))}";
-        }
-        dSlot.PreWriteDiag = $"depth={dSlot.EditorWalkDepth}, ready={dSlot.EditorPaReady}, edArr={dSlot.EditorPaArrived}, ticks={dSlot.TicksWaiting}, fldName='{ReadString(nmTv)}', pre={DescribeTypedValue(preTv)}{extraDiag}";
-        _bindings.Set(ref editorValKey, TypedValue.Create(targetPa), Bindings.SetFlags.UpdateHandler);
-        dSlot.ExpectedWrittenPa = targetPa;
-        dSlot.ExpectedWrittenName = $"{name} ({pa} -> {targetPa}, {bf.NetDelta:+0;-0})";
-        return true;
+            DbIndex = cand.Record.DbIndex,
+            UniqueId = cand.Record.UniqueId,
+            DisplayName = $"{name} ({pa} -> {targetPa}, {bf.NetDelta:+0;-0})",
+            OldPa = pa,
+            NewPa = targetPa,
+            IsHumanClub = TryMatchHumanClubRelation(cand.Record, out _)
+        });
     }
 
     private static string FormatListCount(TypedValue? tv)
@@ -2269,10 +2374,10 @@ internal sealed class InteropBridge
         _backfillMatchedUids.Clear();
     }
 
-    private bool EvaluateAndApplyDetailSlot(DetailSlot dSlot)
+    private void EvaluateAndQueueDetailSlot(DetailSlot dSlot)
     {
         var cand = dSlot.Candidate;
-        if (cand == null) return false;
+        if (cand == null) return;
 
         var r = cand.Record;
         if (!cand.IsHumanClubRadarOnly)
@@ -2390,7 +2495,6 @@ internal sealed class InteropBridge
             LeagueReputation = leagueRep
         };
 
-        bool paWritten = false;
         int finalPa = snap.PA;
         PlayerHistoryEntry? hist = null;
 
@@ -2399,19 +2503,23 @@ internal sealed class InteropBridge
             hist = _state.GetOrCreate(r.UniqueId, snap.SeasonMinutes);
             var decision = DynamicPotentialEvaluator.Evaluate(in snap, hist, _cfg, _rng);
 
-            if (decision.Delta != 0 && dSlot.EditorPaReady && dSlot.EditorPaArrived)
+            if (decision.Delta != 0)
             {
-                var editorValKey = dSlot.EditorPaValueKey;
-                _bindings!.Set(ref editorValKey, TypedValue.Create(decision.NewPA), Bindings.SetFlags.UpdateHandler);
-                dSlot.ExpectedWrittenPa = decision.NewPA;
-                dSlot.ExpectedWrittenName = snap.Name;
-                paWritten = true;
+                bool isHumanClub = TryMatchHumanClubRelation(r, out var relation);
+                _pendingPaWrites.Enqueue(new PaWriteJob
+                {
+                    DbIndex = r.DbIndex,
+                    UniqueId = r.UniqueId,
+                    DisplayName = snap.Name,
+                    OldPa = decision.OldPA,
+                    NewPa = decision.NewPA,
+                    IsHumanClub = isHumanClub
+                });
                 finalPa = decision.NewPA;
 
                 if (decision.Delta > 0) _grownPlayers++;
                 else _decayedPlayers++;
 
-                bool isHumanClub = TryMatchHumanClubRelation(r, out var relation);
                 if (_cfg.EnableStaffReports.Value && isHumanClub)
                 {
                     float effectiveFac = snap.Age <= 19 && snap.YouthFacilityRating > 0
@@ -2506,7 +2614,6 @@ internal sealed class InteropBridge
             }
         }
 
-        return paWritten;
     }
 
     private bool TryMatchHumanClubRelation(Stage1Record r, out PlayerClubRelation relation)
