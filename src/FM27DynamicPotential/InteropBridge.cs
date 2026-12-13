@@ -294,6 +294,7 @@ internal sealed class InteropBridge
     private readonly DetailSlot[] _detailSlots = new DetailSlot[DetailSlotCount];
     private readonly PaWriteSlot[] _paWriteSlots = new PaWriteSlot[PaWriteSlotCount];
     private readonly Queue<PaWriteJob> _pendingPaWrites = new();
+    private readonly List<PaWriteJob> _failedNormalCycleWrites = new();
     private int _paWritesConfirmedThisCycle;
     private int _paWritesFailedThisCycle;
     private readonly Dictionary<ulong, Action<TypedValue?>> _keyListeners = new();
@@ -1030,6 +1031,7 @@ internal sealed class InteropBridge
         _paWritesConfirmedThisCycle = 0;
         _paWritesFailedThisCycle = 0;
         _pendingPaWrites.Clear();
+        _failedNormalCycleWrites.Clear();
         for (int i = 0; i < PaWriteSlotCount; i++)
             _paWriteSlots[i].Busy = false;
         _activeDivisionsCount = 0;
@@ -1999,6 +2001,10 @@ internal sealed class InteropBridge
                         continue;
                     }
 
+                    int editorPa = confirmed ? job.NewPa : ReadInt(_bindings.Get(ref wSlot.EditorPaValueKey));
+                    if (!confirmed && editorPa == job.NewPa)
+                        confirmed = true;
+
                     if (_isBackfillPass)
                     {
                         if (confirmed)
@@ -2006,11 +2012,11 @@ internal sealed class InteropBridge
                             _backfillVerifiedOk++;
                             _pendingBackfill.Remove(job.UniqueId);
                             if (job.IsHumanClub)
-                                Plugin.Log.LogInfo($"[DynamicPotential:Backfill:Club] Verified PA: {job.DisplayName} -> {personPa}");
+                                Plugin.Log.LogInfo($"[DynamicPotential:Backfill:Club] Verified PA: {job.DisplayName} -> {job.NewPa}");
                             else if (_backfillLoggedGlobal < 5)
                             {
                                 _backfillLoggedGlobal++;
-                                Plugin.Log.LogInfo($"[DynamicPotential:Backfill:Verify] Native PA write confirmed: {job.DisplayName} -> {personPa}");
+                                Plugin.Log.LogInfo($"[DynamicPotential:Backfill:Verify] Native PA write confirmed: {job.DisplayName} -> {job.NewPa}");
                             }
                         }
                         else
@@ -2018,7 +2024,6 @@ internal sealed class InteropBridge
                             _backfillVerifiedFail++;
                             if (_backfillVerifiedFail <= 5)
                             {
-                                int editorPa = ReadInt(_bindings.Get(ref wSlot.EditorPaValueKey));
                                 Plugin.Log.LogWarning($"[DynamicPotential:Backfill:Verify] Mismatch for {job.DisplayName}: expected={job.NewPa}, PersonPA={personPa}, EditorPA={editorPa}");
                             }
                             if (_backfillVerifiedFail >= 10 && _backfillVerifiedOk == 0 && _pendingPaWrites.Count > 0)
@@ -2036,15 +2041,15 @@ internal sealed class InteropBridge
                             if (_verifiedWritesLoggedThisCycle < 3)
                             {
                                 _verifiedWritesLoggedThisCycle++;
-                                Plugin.Log.LogInfo($"[DynamicPotential:Verify] Native PA write confirmed: {job.DisplayName} -> {personPa}");
+                                Plugin.Log.LogInfo($"[DynamicPotential:Verify] Native PA write confirmed: {job.DisplayName} -> {job.NewPa}");
                             }
                         }
                         else
                         {
                             _paWritesFailedThisCycle++;
+                            _failedNormalCycleWrites.Add(job);
                             if (_paWritesFailedThisCycle <= 5)
                             {
-                                int editorPa = ReadInt(_bindings.Get(ref wSlot.EditorPaValueKey));
                                 Plugin.Log.LogWarning($"[DynamicPotential:Verify] PA write mismatch for {job.DisplayName}: expected={job.NewPa}, PersonPA={personPa}, EditorPA={editorPa}");
                             }
                         }
@@ -2091,6 +2096,7 @@ internal sealed class InteropBridge
                         else
                         {
                             _paWritesFailedThisCycle++;
+                            _failedNormalCycleWrites.Add(job);
                         }
                         wSlot.Busy = false;
                     }
@@ -2172,7 +2178,63 @@ internal sealed class InteropBridge
             }
         }
 
+        if (_failedNormalCycleWrites.Count > 0)
+        {
+            SaveFailedNormalWritesToBackfill();
+        }
+
         Plugin.Log.LogInfo($"[DynamicPotential] <<< Cycle #{_state.EvaluationCycleCount} completed in {_cycleStopwatch.Elapsed.TotalSeconds:F2}s ({_currentDateStr}): evaluated={_evaluatedPlayers}, grown={_grownPlayers}, decayed={_decayedPlayers}, verifiedWrites={_paWritesConfirmedThisCycle}, failedWrites={_paWritesFailedThisCycle}, clubPlayers={_lastHumanClubCandidates.Count}, clubReports={_cycleReportBuffer.Count}, clubRadar={_cycleRadarBuffer.Count}.");
+    }
+
+    private void SaveFailedNormalWritesToBackfill()
+    {
+        try
+        {
+            string path = _state.GetBackfillFilePath();
+            var merged = new Dictionary<int, BackfillEntry>();
+
+            if (File.Exists(path))
+            {
+                foreach (var rawLine in File.ReadAllLines(path, Encoding.UTF8))
+                {
+                    var line = rawLine.Trim();
+                    if (string.IsNullOrEmpty(line) || line.StartsWith('#')) continue;
+                    var parts = line.Split('\t');
+                    if (parts.Length < 2) continue;
+                    if (!int.TryParse(parts[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out int uid) || uid == 0) continue;
+                    if (!int.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out int delta) || delta == 0) continue;
+                    int oldPa = parts.Length >= 3 && int.TryParse(parts[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out int p) ? p : 0;
+                    string name = parts.Length >= 4 ? parts[3].Trim() : "";
+                    merged[uid] = new BackfillEntry(uid, delta, oldPa, name);
+                }
+            }
+
+            foreach (var job in _failedNormalCycleWrites)
+            {
+                int delta = job.NewPa - job.OldPa;
+                if (delta == 0) continue;
+                if (merged.TryGetValue(job.UniqueId, out var existing))
+                    merged[job.UniqueId] = existing with { NetDelta = existing.NetDelta + delta };
+                else
+                    merged[job.UniqueId] = new BackfillEntry(job.UniqueId, delta, job.OldPa, job.DisplayName);
+            }
+
+            if (merged.Count == 0) return;
+
+            var sb = new StringBuilder();
+            sb.AppendLine("# UniqueId\tNetDelta\tOldPA\tName");
+            foreach (var entry in merged.Values)
+            {
+                if (entry.NetDelta != 0)
+                    sb.AppendLine($"{entry.UniqueId}\t{entry.NetDelta}\t{entry.ExpectedOldPa}\t{entry.Name}");
+            }
+            File.WriteAllText(path, sb.ToString(), Encoding.UTF8);
+            Plugin.Log.LogWarning($"[DynamicPotential:Backfill] Saved {_failedNormalCycleWrites.Count} failed write(s) to '{Path.GetFileName(path)}'. Open F9 -> Reports and click 'Apply Backfill' to retry them.");
+        }
+        catch (Exception ex)
+        {
+            Plugin.Log.LogWarning($"[DynamicPotential:Backfill] Failed to save failed cycle writes to backfill file: {ex.Message}");
+        }
     }
 
     public bool IsScanInProgress => _phase != ScanPhase.Idle;
