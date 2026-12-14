@@ -99,14 +99,14 @@ internal sealed class ModConfig
 
         NearCeilingMaxGap = cfg.Bind("Growth", "NearCeilingMaxGap", 15,
             "Maximum (PA - CA) gap to consider a player near their current potential ceiling.");
-        MinRatingNearCeiling = cfg.Bind("Growth", "MinRatingNearCeiling", 7.10f,
-            "Minimum average rating for PA growth when the player is near their ceiling (Path 1 / Late Bloomers).");
-        MinRatingProdigyU17 = cfg.Bind("Growth", "MinRatingProdigyU17", 7.20f,
-            "Minimum average rating for 16-17 year old prodigies to gain PA even far from their ceiling.");
-        MinRatingBreakoutU25 = cfg.Bind("Growth", "MinRatingBreakoutU25", 7.30f,
-            "Minimum average rating for 18-25 year old players (including loans) to gain PA even far from their ceiling.");
-        MinRatingBreakout26To27 = cfg.Bind("Growth", "MinRatingBreakout26To27", 7.45f,
-            "Minimum average rating for 26-27 year old outfield players (or 26-29 GKs) to gain PA when not near ceiling.");
+        MinRatingNearCeiling = cfg.Bind("Growth", "MinRatingNearCeiling", 7.25f,
+            "Minimum adjusted rating for PA growth when the player is near their ceiling (Path 1 / Late Bloomers).");
+        MinRatingProdigyU17 = cfg.Bind("Growth", "MinRatingProdigyU17", 7.30f,
+            "Minimum adjusted rating for 16-17 year old prodigies to gain PA even far from their ceiling.");
+        MinRatingBreakoutU25 = cfg.Bind("Growth", "MinRatingBreakoutU25", 7.45f,
+            "Minimum adjusted rating for 18-25 year old players (including loans) to gain PA even far from their ceiling.");
+        MinRatingBreakout26To27 = cfg.Bind("Growth", "MinRatingBreakout26To27", 7.60f,
+            "Minimum adjusted rating for 26-27 year old outfield players (or 26-29 GKs) to gain PA when not near ceiling.");
         MinSeasonMinutesForGrowth = cfg.Bind("Growth", "MinSeasonMinutesForGrowth", 300,
             "Minimum accumulated season minutes (~3-4 matches) required for PA growth eligibility.");
         MinCycleDeltaMinutesForGrowth = cfg.Bind("Growth", "MinCycleDeltaMinutesForGrowth", 120,
@@ -119,8 +119,8 @@ internal sealed class ModConfig
             "Cycle delta minutes (for a 30-day cycle, ~3 full matches; scaled automatically with EvaluationPeriodDays) to trigger the cycle effort bonus.");
         IronmanSeasonMinutes = cfg.Bind("Growth", "IronmanSeasonMinutes", 2400,
             "Season minutes threshold (~27 full matches) to qualify for the Ironman near-ceiling rating tolerance.");
-        IronmanMinRating = cfg.Bind("Growth", "IronmanMinRating", 6.95f,
-            "Minimum average rating required for Ironman/high-workload near-ceiling eligibility (prevents rewarding poor form).");
+        IronmanMinRating = cfg.Bind("Growth", "IronmanMinRating", 7.10f,
+            "Minimum adjusted rating required for Ironman/high-workload near-ceiling eligibility (prevents rewarding poor form).");
 
         MinAgeForInactivityDecay = cfg.Bind("Decay", "MinAgeForInactivityDecay", 20,
             "Minimum age to penalize lack of competitive minutes or flop form (U19 players are protected).");
@@ -132,8 +132,8 @@ internal sealed class ModConfig
             "Minimum average rating that fully protects good substitutes/rotation players from inactivity decay.");
         EnableFlopDecay = cfg.Bind("Decay", "EnableFlopDecay", true,
             "Enables mild probabilistic decay for 20-25 year old players with heavy minutes (>=500m) and disastrous form.");
-        FlopMaxRating = cfg.Bind("Decay", "FlopMaxRating", 6.00f,
-            "Average rating at or below which a player with >=500 half-year minutes may suffer mild flop decay.");
+        FlopMaxRating = cfg.Bind("Decay", "FlopMaxRating", 6.50f,
+            "Position-adjusted rating at or below which a player with >=500 half-year minutes may suffer mild flop decay.");
         SevereInjuryDays = cfg.Bind("Decay", "SevereInjuryDays", 120,
             "Season days lost to trigger severe injury decay check (probabilistic, once per season).");
         CatastrophicInjuryDays = cfg.Bind("Decay", "CatastrophicInjuryDays", 180,
@@ -181,7 +181,7 @@ internal sealed class ModConfig
 
         EnablePositionRatingOffsets = cfg.Bind("PositionOffsets", "EnablePositionRatingOffsets", true,
             "Normalizes player match ratings by natural position so GKs, CBs, DMs and MCs are evaluated fairly alongside attackers.");
-        RawMinRatingFloor = cfg.Bind("PositionOffsets", "RawMinRatingFloor", 6.80f,
+        RawMinRatingFloor = cfg.Bind("PositionOffsets", "RawMinRatingFloor", 6.95f,
             "Absolute minimum raw match rating required for PA growth regardless of positional offset.");
         OffsetGoalkeeper = cfg.Bind("PositionOffsets", "OffsetGoalkeeper", 0.30f,
             "Rating offset applied to Goalkeepers (GK).");

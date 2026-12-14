@@ -20,15 +20,15 @@ Para um jogador evoluir o `PA`, ele precisa **provar em campo** através de um d
 
 ### Critérios Principais (Dois Caminhos de Subida)
 - **Caminho 1 — Proximidade do Teto (`CA` perto do `PA`):**
-  - Se o jogador já está próximo do limite atual (`PA - CA <= 15` ou `CA >= 85% do PA`), basta rendimento sólido e consistente (`>= 7.10` de nota média) para expandir o teto. Ideal para jogadores da distrital e *late bloomers*.
+  - Se o jogador já está próximo do limite atual (`PA - CA <= 15` ou `CA >= 85% do PA`), precisa de rendimento sólido acima da zona neutra (`>= 7.25` ajustado, ou `>= 7.10` em regime *Ironman*) para expandir o teto. Ideal para jogadores da distrital e *late bloomers*.
 - **Caminho 2 — Rendimento Excecional / Revelação ("Caso Yamal" e Empréstimos de Destaque):**
   - Mesmo que ainda tenha margem para crescer (`PA - CA > 15`), um jogador pode subir o `PA` se tiver atuações claramente acima da média para a idade:
-    - **16–17 anos ("Caso Yamal"):** nota média `>= 7.20` em futebol competitivo.
-    - **18–20 anos:** nota média `>= 7.30`.
-    - **21–25 anos:** nota média `>= 7.30` (ex.: jogador emprestado que explode numa época extraordinária e regressa como opção real de primeira equipa).
-    - **26–27 anos:** nota média `>= 7.45` (época fora de série).
-- **Normalização de Nota por Posição (`PositionOffsets`):**
-  - As 14 aptidões posicionais nativas (`Ability*` em `PersonReference`) ajustam a nota média ($R_{\text{adj}} = R_{\text{raw}} + \Delta_{\text{pos}}$): **GR (`+0.30`)**, **DC/DM (`+0.20`)**, **MC (`+0.10`)**, **Laterais/AMC (`0.00`)**, **Extremos (`-0.05`)**, **ST (`-0.10`)**, com piso absoluto de nota real `6.80`.
+    - **16–17 anos ("Caso Yamal"):** nota ajustada `>= 7.30` em futebol competitivo.
+    - **18–25 anos:** nota ajustada `>= 7.45` (ex.: jogador emprestado que explode numa época extraordinária e regressa como opção real de primeira equipa).
+    - **26–27 anos:** nota ajustada `>= 7.60` (época fora de série).
+- **Normalização de Nota por Posição (`PositionOffsets`) & Zona Neutra:**
+  - As 14 aptidões posicionais nativas (`Ability*` em `PersonReference`) ajustam a nota média ($R_{\text{adj}} = R_{\text{raw}} + \Delta_{\text{pos}}$) **tanto na subida como na descida (`Flop6M` e proteção de suplentes)**: **GR (`+0.30`)**, **DC/DM (`+0.20`)**, **MC (`+0.10`)**, **Laterais/AMC (`0.00`)**, **Extremos (`-0.05`)**, **ST (`-0.10`)**, com piso absoluto de nota real `6.95` para subir.
+  - **Zona Neutra (`6.51` até ao limiar de subida):** jogadores com rendimento regular não sobem nem descem de PA, e o saldo `GrowthRemainder` arrefece suavemente (`× 0.80`/ciclo).
   - **Polivalência híbrida (`Natural == 20`):** defesas/médios/laterais sem `ST=20` recebem o offset natural mais vantajoso; atacantes (`ST=20` ou apenas `AMC/Extremos/ST`) usam a média simples das suas posições naturais.
 - **Minutos na Época + Escala Contínua (Ciclo Mensal de 30 Dias):**
   - Amostra mínima acumulada na época: `>= 300` minutos (~3–4 jogos) e `>= 120` minutos no ciclo mensal (`30` dias), com `HighEffortCycleMinutes = 270` (~3 jogos/mês).
@@ -69,7 +69,7 @@ A descida do `PA` é o contrapeso essencial para manter o mundo realista, mas **
 - **Proteção absoluta de bons suplentes:** qualquer jogador com `AverageRating >= 6.75` **nunca** sofre queda por inatividade.
 - **Quem avaliar:** Jogadores de campo em ligas ativas entre **20 e 25 anos** (Sub-19 totalmente protegidos).
 - **Inatividade extrema:** `< 200` minutos em **6 meses** e nota `< 6.75` (sem lesão prolongada) → probabilidade `70%` (`45%` se `Det + Prof >= 30`), penalidade suave `-1` a `-3`.
-- **Flop consistente (opcional):** `>= 500` min semestrais com nota `<= 6.00` → probabilidade `50%`, penalidade `-1` a `-2`.
+- **Flop consistente (ajustado por posição):** `>= 500` min semestrais com nota ajustada `<= 6.50` (`DC/DM <= 6.30`, `MC <= 6.40`, `FB/AMC <= 6.50`, `W <= 6.55`, `ST <= 6.60` em nota real) → probabilidade `50%`, penalidade `-1` a `-2`.
 
 ### B. Lesões Graves (Suaves e Probabilísticas)
 - **Sub-18 (`16–17` anos):** protegidos contra lesões `< 180` dias (`>= 180d`: prob. `40%`, `-1` a `-2`).

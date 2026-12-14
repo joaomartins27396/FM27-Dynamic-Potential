@@ -164,7 +164,10 @@ internal static class DynamicPotentialEvaluator
                             float scale = Math.Clamp(facDecayMult, 0.70f, 1.25f);
                             int finalDecay = Math.Clamp(Math.Max(1, (int)Math.Round(rawDecay * scale)), 1, cfg.MaxPADecayPerCycle.Value);
                             paChange -= finalDecay;
-                            reason = $"Flop6M(rtg={p.AverageRating:F2},min={history.SixMonthMinutesAccumulator},Fac={effFacility:F0})";
+                            string adjFlopTag = cfg.EnablePositionRatingOffsets.Value && Math.Abs(p.PositionRatingOffset) >= 0.005f
+                                ? $",adj={adjRtgForDecay:F2}"
+                                : "";
+                            reason = $"Flop6M(rtg={p.AverageRating:F2}{adjFlopTag},min={history.SixMonthMinutesAccumulator},Fac={effFacility:F0})";
                         }
                     }
                 }
@@ -340,6 +343,7 @@ internal static class DynamicPotentialEvaluator
             deltaMinutes < cfg.MinCycleDeltaMinutesForGrowth.Value ||
             p.AverageRating < cfg.RawMinRatingFloor.Value)
         {
+            CoolGrowthRemainder(history);
             return 0;
         }
 
@@ -365,7 +369,10 @@ internal static class DynamicPotentialEvaluator
                                 (p.SeasonMinutes >= cfg.IronmanSeasonMinutes.Value || deltaMinutes >= effectiveHighCycleMins);
 
         if (!qualifiesPath1 && !qualifiesPath2 && !qualifiesIronman)
+        {
+            CoolGrowthRemainder(history);
             return 0;
+        }
 
         float baseReqRating = qualifiesPath1
             ? cfg.MinRatingNearCeiling.Value
@@ -373,7 +380,10 @@ internal static class DynamicPotentialEvaluator
 
         float totalReqAdj = ComputeRequiredAdjustedRating(in p, baseReqRating, cfg, out bool isLowerLeagueFarOver);
         if (adjRating < totalReqAdj)
+        {
+            CoolGrowthRemainder(history);
             return 0;
+        }
 
         double bAge = ComputeAgePlasticity(p.Age, p.IsGoalkeeper);
         if (bAge <= 0.0)
@@ -382,12 +392,12 @@ internal static class DynamicPotentialEvaluator
         double mPerf;
         if (qualifiesIronman)
         {
-            mPerf = 0.65;
+            mPerf = 0.52;
         }
         else
         {
             double er = Math.Max(0.0, adjRating - totalReqAdj);
-            mPerf = 0.85 + 1.45 * (er / (er + 0.35));
+            mPerf = 0.68 + 1.45 * (er / (er + 0.35));
         }
 
         double mEffort = 1.0;
@@ -446,6 +456,16 @@ internal static class DynamicPotentialEvaluator
         string repTag = (cfg.EnableLeagueReputationModifier.Value && p.LeagueReputation > 0) ? $",Rep={p.LeagueReputation}" : "";
         reason = $"{pathTag}(rtg={p.AverageRating:F2}{adjTag},mu={mu:F2},min={p.SeasonMinutes},+{deltaMinutes}m{facTag}{repTag})";
         return gain;
+    }
+
+    private static void CoolGrowthRemainder(PlayerHistoryEntry history)
+    {
+        if (history.GrowthRemainder > 0f)
+        {
+            history.GrowthRemainder *= 0.80f;
+            if (history.GrowthRemainder < 0.02f)
+                history.GrowthRemainder = 0f;
+        }
     }
 
     public static int GetExpectedLeaguePA(int leagueRep200, int age, int youthFacilityRating = 0)
