@@ -28,17 +28,18 @@ A **BepInEx 6 (Unity IL2CPP)** plugin for **Football Manager 27** that adds a ba
 
 ### Requirements
 - **Football Manager 27** with the **In-Game Editor enabled** in your save (required for native PA writes to persist).
-- **BepInEx 6 (Unity IL2CPP `win-x64`)**.
+- **[BepInEx 6 (Unity IL2CPP `win-x64`)](https://builds.bepinex.net/projects/bepinex_be)** — make sure to download the **`BepInEx-Unity.IL2CPP-win-x64`** build (not Mono).
 
 ### Steps
-1. **Download the plugin DLL:**
-   - Direct download: **[FM27DynamicPotential.dll (v0.2.5)](https://github.com/joaomartins27396/FM27-Dynamic-Potential/raw/main/releases/FM27DynamicPotential.dll)**
-2. **Install BepInEx 6 (Unity IL2CPP `win-x64`)** into your `Football Manager 27` directory (where `fm.exe` is located).
+1. **Download and extract BepInEx 6:**
+   - Download the latest **`BepInEx-Unity.IL2CPP-win-x64`** archive from **[builds.bepinex.net](https://builds.bepinex.net/projects/bepinex_be)** and extract its contents into your `Football Manager 27` directory (where `fm.exe` is located).
    - **Windows:** No launch options needed.
    - **Linux / Steam Deck (Proton):** Add to Steam Launch Options:
      ```bash
      WINEDLLOVERRIDES="winhttp=n,b" %command%
      ```
+2. **Download the plugin DLL:**
+   - Direct download: **[FM27DynamicPotential.dll (v0.2.5)](https://github.com/joaomartins27396/FM27-Dynamic-Potential/raw/main/releases/FM27DynamicPotential.dll)**
 3. **Copy `FM27DynamicPotential.dll`** into:
    ```text
    <Football Manager 27>/BepInEx/plugins/FM27DynamicPotential.dll
