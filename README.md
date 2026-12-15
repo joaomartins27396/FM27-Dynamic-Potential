@@ -6,11 +6,13 @@ A **BepInEx 6 (Unity IL2CPP)** plugin for **Football Manager 27** that adds a ba
 
 ## Highlights (`v0.2.5`)
 
-- **Dynamic PA Growth:** Players aged 16–29 can push past their original potential ceiling through consistent match ratings, heavy workloads (`Ironman`), or breakout/prodigy seasons (including loans), weighted by real personality attributes (`Professionalism`, `Ambition`, `Determination`).
+- **Dynamic PA Growth (30-Day Continuous Model):** Players aged 16–27 (16–29 for GKs) can push past their original potential ceiling through standout match ratings, heavy workloads (`Ironman`), or breakout/prodigy seasons (including loans), with a persistent `GrowthRemainder` accumulator and weighted personality attributes (`Professionalism`, `Ambition`, `Determination`).
+- **Position-Adjusted 3-Zone Balance (Growth / Neutral / Decay):** Match ratings are normalized by natural position (`GK +0.30`, `DC/DM +0.20`, `MC +0.10`, `FB/AMC 0.00`, `W -0.05`, `ST -0.10`) for both growth and decay, with a wide **Neutral Zone** (`6.51` up to growth thresholds) where regular performers keep a stable PA without inflating the database.
 - **League Reputation Scaling:** Compares each player's PA against their division's live reputation—rewarding strong performances in top leagues, supporting lower-league *late bloomers*, and requiring extraordinary dominance (`>= 8.00`) for overqualified players to exceed their PA in weaker divisions.
-- **Fair Probabilistic Decay:** Protects U19 youth (`<= 19`), goalkeepers, unloaded leagues, and good rotation subs, while applying mild semi-annual decay for extreme inactivity, disastrous form (`<= 6.00`), or severe injuries—never dropping PA below CA by default.
+- **Fair Probabilistic Decay:** Protects U19 youth (`<= 19`), goalkeepers, unloaded leagues, and good rotation subs (`>= 6.75`), while applying mild semi-annual decay for extreme inactivity, poor form (`<= 6.50` position-adjusted), or severe injuries—never dropping PA below CA by default.
 - **Club Facilities Correlation:** Elite training and youth facilities boost PA growth and shield against decay.
-- **In-Game `F9` Player Development Hub:** Draggable overlay for your managed club featuring 4 tabs (**`Reports`**, **`Growth`**, **`At Risk`**, and **`Prospects`** with FM-style `0–20` **`PP / GP / EG / LC`** scores), dynamic sub-team filters (`First Team`, `B`, `Sub-23`, `Sub-19`, `Loans`), weekly `< 0.2s` auto-refresh, and **click-to-profile** navigation.
+- **Verified Native PA Writes (`Stage 2c`):** Writes PA changes directly through FM 27's native In-Game Editor field binding (`Editor -> PlayerAttributeSections -> PPAB -> PropertyValue`) with post-write verification and automatic retry/backfill protection.
+- **In-Game `F9` Player Development Hub:** Draggable overlay for your managed club featuring 4 tabs (**`Reports`**, **`Growth`**, **`At Risk`**, and **`Prospects`** with FM-style `0–20` **`PP / GP / EG / LC`** scores), dynamic sub-team filters (`First Team`, `B`, `Sub-23`, `Sub-19`, `Loans`), weekly auto-refresh, and **click-to-profile** navigation.
 
 ---
 
@@ -22,18 +24,29 @@ A **BepInEx 6 (Unity IL2CPP)** plugin for **Football Manager 27** that adds a ba
 
 ---
 
-## Quick Installation
+## Download & Quick Installation
 
-1. Install **BepInEx 6 (Unity IL2CPP `win-x64`)** into your `Football Manager 27` directory.
-   - **Linux / Steam (Proton):** Add to Steam Launch Options:
+### Requirements
+- **Football Manager 27** with the **In-Game Editor enabled** in your save (required for native PA writes to persist).
+- **BepInEx 6 (Unity IL2CPP `win-x64`)**.
+
+### Steps
+1. **Download the plugin DLL:**
+   - Direct download: **[FM27DynamicPotential.dll (v0.2.5)](https://github.com/joaomartins27396/FM27-Dynamic-Potential/raw/main/releases/FM27DynamicPotential.dll)**
+2. **Install BepInEx 6 (Unity IL2CPP `win-x64`)** into your `Football Manager 27` directory (where `fm.exe` is located).
+   - **Windows:** No launch options needed.
+   - **Linux / Steam Deck (Proton):** Add to Steam Launch Options:
      ```bash
      WINEDLLOVERRIDES="winhttp=n,b" %command%
      ```
-2. Copy `FM27DynamicPotential.dll` into:
+3. **Copy `FM27DynamicPotential.dll`** into:
    ```text
    <Football Manager 27>/BepInEx/plugins/FM27DynamicPotential.dll
    ```
-3. Launch the game once to generate `<Football Manager 27>/BepInEx/config/com.fm27.dynamicpotential.cfg`, then press **`F9`** in-game to open the Player Development hub.
+4. **Launch FM 27** and load your save:
+   - First launch generates `<Football Manager 27>/BepInEx/config/com.fm27.dynamicpotential.cfg` (optional settings).
+   - Press **`F9`** in-game to open the **Player Development** hub.
+   - PA evaluations run automatically every **30 in-game days**.
 
 ---
 
