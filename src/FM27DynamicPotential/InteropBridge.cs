@@ -298,6 +298,7 @@ internal sealed class InteropBridge
     private readonly List<PaWriteJob> _failedNormalCycleWrites = new();
     private int _paWritesConfirmedThisCycle;
     private int _paWritesFailedThisCycle;
+    private int _paWriteTimeoutsLogged;
     private readonly Dictionary<ulong, Action<TypedValue?>> _keyListeners = new();
     private readonly List<string> _activeDetailPropNames = new();
 
@@ -896,6 +897,7 @@ internal sealed class InteropBridge
         _backfillVerifiedFail = 0;
         _backfillSkipped = 0;
         _backfillLoggedGlobal = 0;
+        _paWriteTimeoutsLogged = 0;
         _scannedPersons = 0;
         _cacheCursor = 0;
         _nextScanDbIndex = _hasPlayerCache ? _highWaterDbIndex + 1 : 0;
@@ -1038,6 +1040,7 @@ internal sealed class InteropBridge
         _verifiedWritesLoggedThisCycle = 0;
         _paWritesConfirmedThisCycle = 0;
         _paWritesFailedThisCycle = 0;
+        _paWriteTimeoutsLogged = 0;
         _pendingPaWrites.Clear();
         _failedNormalCycleWrites.Clear();
         for (int i = 0; i < PaWriteSlotCount; i++)
@@ -2092,19 +2095,54 @@ internal sealed class InteropBridge
                     var job = wSlot.Job!;
                     if (!wSlot.EditorPaReady || !wSlot.EditorPaArrived)
                     {
-                        if (job.Retries < 2)
+                        var edTv = _bindings!.Get(ref wSlot.EditorKey);
+                        bool editorUnavailable = edTv == null || edTv.IsNull;
+                        if (!editorUnavailable && job.Retries < 2)
                         {
                             job.Retries++;
                             _pendingPaWrites.Enqueue(job);
                         }
-                        else if (_isBackfillPass)
+                        else if (editorUnavailable)
                         {
-                            _backfillVerifiedFail++;
+                            if (_paWriteTimeoutsLogged < 3)
+                            {
+                                _paWriteTimeoutsLogged++;
+                                Plugin.Log.LogInfo($"[DynamicPotential:Verify] Skipping uneditable player {job.DisplayName} (UID={job.UniqueId}, Editor=null).");
+                            }
+                            if (_isBackfillPass)
+                            {
+                                _backfillSkipped++;
+                                _pendingBackfill.Remove(job.UniqueId);
+                            }
                         }
                         else
                         {
-                            _paWritesFailedThisCycle++;
-                            _failedNormalCycleWrites.Add(job);
+                            if (_paWriteTimeoutsLogged < 3)
+                            {
+                                _paWriteTimeoutsLogged++;
+                                string edIds = "";
+                                if (edTv != null && !edTv.IsNull && edTv.TryGet<EditorReference>(out var er) && er?.m_id != null)
+                                {
+                                    var sb = new StringBuilder();
+                                    for (int pIdx = 0; pIdx < er.m_id.Count; pIdx++)
+                                    {
+                                        if (pIdx > 0) sb.Append(',');
+                                        sb.Append($"0x{er.m_id[pIdx].m_id:X}={er.m_id[pIdx].m_value}");
+                                    }
+                                    edIds = sb.ToString();
+                                }
+                                Plugin.Log.LogWarning($"[DynamicPotential:Verify] Editor timeout for {job.DisplayName} (UID={job.UniqueId}): guid={wSlot.CurrentEditorGuid}, depth={wSlot.EditorWalkDepth}, ready={wSlot.EditorPaReady}, edArr={wSlot.EditorPaArrived}, edIds=[{edIds}], paSec={DescribeListPaths(_bindings.Get(ref wSlot.EditorPaSecListKey))}");
+                            }
+
+                            if (_isBackfillPass)
+                            {
+                                _backfillVerifiedFail++;
+                            }
+                            else
+                            {
+                                _paWritesFailedThisCycle++;
+                                _failedNormalCycleWrites.Add(job);
+                            }
                         }
                         wSlot.Busy = false;
                     }
