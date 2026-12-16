@@ -2435,7 +2435,7 @@ internal sealed class InteropBridge
         string path = _activeBackfillPath;
         _activeBackfillPath = "";
 
-        if (_backfillVerifiedOk > 0 && _backfillVerifiedFail == 0 && _pendingBackfill.Count == 0)
+        if (_backfillVerifiedFail == 0 && _pendingBackfill.Count == 0 && (_backfillVerifiedOk > 0 || _backfillSkipped > 0))
         {
             try
             {
@@ -2454,7 +2454,7 @@ internal sealed class InteropBridge
 
             Plugin.Log.LogInfo($"[DynamicPotential:Backfill] Completed in {_cycleStopwatch.Elapsed.TotalSeconds:F2}s: verified={_backfillVerifiedOk}, skipped={_backfillSkipped}, failed=0, notFound={notFound}. Marked .backfill.tsv.done — remember to SAVE your game in FM 27!");
         }
-        else if (_backfillVerifiedOk > 0)
+        else if (_backfillVerifiedOk > 0 || _backfillSkipped > 0)
         {
             // Partial success: rewrite backfill file with only remaining unapplied entries so retry never double-applies!
             try
