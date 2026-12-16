@@ -286,6 +286,7 @@ internal sealed class InteropBridge
     private int _backfillVerifiedFail;
     private int _backfillSkipped;
     private int _backfillLoggedGlobal;
+    private int _autoBackfillAttemptsRemaining;
 
     private readonly PreFilterSlot[] _preSlots = new PreFilterSlot[PreFilterSlotCount];
     private readonly ClubSlot[] _clubSlots = new ClubSlot[ClubSlotCount];
@@ -826,9 +827,10 @@ internal sealed class InteropBridge
 
         Plugin.Log.LogInfo($"[DynamicPotential] Save '{_state.SaveKey}' initialized | Date={_currentDateStr} | EstimatedPlayers={_estimatedPlayerCount} | LastEvalDay={_state.LastEvaluationTotalDays} | Cycles={_state.EvaluationCycleCount} | HumanClub='{_humanClubName}' (DbIdx={_humanClubDbIndex}) | Staff='{_assistantManagerName}'");
         string bfPath = _state.GetBackfillFilePath();
-        if (File.Exists(bfPath))
+        _autoBackfillAttemptsRemaining = File.Exists(bfPath) ? 3 : 0;
+        if (_autoBackfillAttemptsRemaining > 0)
         {
-            Plugin.Log.LogInfo($"[DynamicPotential:Backfill] Pending backfill file detected ('{Path.GetFileName(bfPath)}'). Open F9 -> Reports and click 'Apply Backfill' once the game has settled.");
+            Plugin.Log.LogInfo($"[DynamicPotential:Backfill] Pending backfill file detected ('{Path.GetFileName(bfPath)}'). Will auto-apply on the next in-game day (or click 'Apply Backfill' in F9 -> Reports).");
         }
     }
 
@@ -971,6 +973,12 @@ internal sealed class InteropBridge
             _state.LastEvaluationTotalDays = totalDays;
             _state.EvaluationCycleCount++;
             StartEvaluationCycle();
+        }
+        else if (_phase == ScanPhase.Idle && _autoBackfillAttemptsRemaining > 0 && HasPendingBackfill)
+        {
+            _autoBackfillAttemptsRemaining--;
+            Plugin.Log.LogInfo($"[DynamicPotential:Backfill] Auto-starting pending backfill on {_currentDateStr} (remaining auto-attempts: {_autoBackfillAttemptsRemaining})...");
+            TryStartBackfillIfPresent();
         }
         else if (_cfg.EnableStaffReports.Value &&
                  _cfg.RadarRefreshPeriodDays.Value > 0 &&
@@ -2229,7 +2237,8 @@ internal sealed class InteropBridge
                     sb.AppendLine($"{entry.UniqueId}\t{entry.NetDelta}\t{entry.ExpectedOldPa}\t{entry.Name}");
             }
             File.WriteAllText(path, sb.ToString(), Encoding.UTF8);
-            Plugin.Log.LogWarning($"[DynamicPotential:Backfill] Saved {_failedNormalCycleWrites.Count} failed write(s) to '{Path.GetFileName(path)}'. Open F9 -> Reports and click 'Apply Backfill' to retry them.");
+            _autoBackfillAttemptsRemaining = 3;
+            Plugin.Log.LogWarning($"[DynamicPotential:Backfill] Saved {_failedNormalCycleWrites.Count} failed write(s) to '{Path.GetFileName(path)}'. Will auto-retry on the next in-game day (or click 'Apply Backfill' in F9 -> Reports).");
         }
         catch (Exception ex)
         {
